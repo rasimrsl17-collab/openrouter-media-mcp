@@ -110,7 +110,7 @@ export const config = {
   // ---- Creator Studio: long horizontal videos (assemble_long) + thumbnails ----
   limitLongVideosPerDay: int('LIMIT_LONG_VIDEOS_PER_DAY', 2), // 0 disables assemble_long
   maxLongMinutes: int('MAX_LONG_MINUTES', 20),
-  longWaitSeconds: int('LONG_WAIT_SECONDS', 200), // how long one tool call waits for a render
+  longWaitSeconds: int('LONG_WAIT_SECONDS', 90), // how long one tool call waits for a render
   longFps: int('LONG_FPS', 25),
   limitThumbnailsPerDay: int('LIMIT_THUMBNAILS_PER_DAY', 30), // 0 disables make_thumbnail
 
