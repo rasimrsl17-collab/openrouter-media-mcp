@@ -563,7 +563,7 @@ function buildServer(userId) {
           model: z.string().optional(),
           voice: z.string().optional(),
           instructions: z.string().optional().describe('Tone/pacing guidance, only some models use it'),
-          speed: z.number().min(0.25).max(4).optional(),
+          speed: z.number().min(0.25).max(4).optional().describe('Speaking speed. Not supported by ElevenLabs models (it is ignored there); usually leave it out.'),
         },
       },
       async (args) => {
@@ -591,18 +591,32 @@ function buildServer(userId) {
 
         let audio;
         let voiceNote = '';
-        try {
-          audio = await or.synthesizeSpeech(body);
-        } catch (err) {
-          // invalid voice (made-up name, or a DEFAULT_TTS_VOICE from another provider): pick a real one and retry once
-          if (err?.status !== 400 || !/voice/i.test(String(err.message))) return orError(err);
-          const valid = await validVoice(m.model, body.voice);
-          if (!valid) return orError(err);
+        // Fix what the model rejects and retry: unsupported options (speed, instructions) are
+        // dropped, an unknown voice is replaced with one the model really has.
+        let req = { ...body };
+        for (let attempt = 0; ; attempt++) {
           try {
-            audio = await or.synthesizeSpeech({ ...body, voice: valid });
-            voiceNote = args.voice ? ` (voice "${args.voice}" does not exist for this model, so "${valid}" was used; it speaks every language)` : '';
-          } catch (err2) {
-            return orError(err2);
+            audio = await or.synthesizeSpeech(req);
+            break;
+          } catch (err) {
+            const msg = String(err?.message || '');
+            if (err?.status !== 400 || attempt >= 3) return orError(err);
+            const unsupported = ['speed', 'instructions'].find(
+              (k) => req[k] !== undefined && new RegExp(`\\b${k}\\b[^.]*not supported|not support[^.]*\\b${k}\\b`, 'i').test(msg),
+            );
+            if (unsupported) {
+              delete req[unsupported];
+              voiceNote += ` (${unsupported} is not supported by this voice model, so it was left out)`;
+              continue;
+            }
+            if (/voice/i.test(msg)) {
+              const valid = await validVoice(m.model, req.voice);
+              if (!valid || valid === req.voice) return orError(err);
+              if (args.voice) voiceNote += ` (voice "${args.voice}" does not exist for this model, so "${valid}" was used; it speaks every language)`;
+              req = { ...req, voice: valid };
+              continue;
+            }
+            return orError(err);
           }
         }
         const mimeType = audio.contentType.split(';')[0];

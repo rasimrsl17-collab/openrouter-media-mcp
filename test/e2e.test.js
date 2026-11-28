@@ -199,6 +199,10 @@ try {
   assert.ok(!r.isError && /was used/.test(r.content[0].text), JSON.stringify(r));
   assert.equal(seen.findLast((x) => x.path === '/audio/speech').body.voice, 'en-US-Harper:MAI-Voice-2.1');
   ok('invented voice name -> retried once with the default voice instead of failing');
+  r = await client.callTool({ name: 'generate_speech', arguments: { text: 'Hello there', speed: 1.2 } });
+  assert.ok(!r.isError && /speed is not supported/.test(r.content[0].text), JSON.stringify(r));
+  assert.equal(seen.findLast((x) => x.path === '/audio/speech').body.speed, undefined);
+  ok('unsupported speed -> left out and retried instead of failing');
 
   // 10. discovery
   r = await client.callTool({ name: 'list_media_models', arguments: { kind: 'image' } });
