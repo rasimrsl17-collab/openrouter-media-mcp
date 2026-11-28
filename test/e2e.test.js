@@ -52,7 +52,7 @@ const proc = spawn(process.execPath, ['src/index.js'], {
     ESTIMATE_VIDEO_USD_PER_SECOND: '0.08',
     POSTFORME_API_KEY: 'pfm-key',
     POSTFORME_BASE_URL: `http://127.0.0.1:${ZN_PORT}`,
-    SOCIAL_STATUS_WAIT_MS: '10',
+    SOCIAL_WAIT_SECONDS: '4',
     SOCIAL_POST_FEE_USD: '0.02',
     LIMIT_SHORTS_PER_DAY: '4',
     MAX_SHORT_SECONDS: '30',
@@ -594,6 +594,7 @@ try {
     { social_account_id: 'spc_tt_S', configuration: { privacy_status: 'public', is_ai_generated: true, disclose_your_brand: false, disclose_branded_content: false } },
   ]);
   assert.ok(/youtube @spacefacts: published https:\/\/youtube.example\/v\/1/.test(r.content[0].text), r.content[0].text);
+  assert.ok(/^Publishing finished\./.test(r.content[0].text) && !/still processing/.test(r.content[0].text), r.content[0].text);
   assert.ok(/tiktok @spacefacts: FAILED \(Video must be under 60 seconds\)/.test(r.content[0].text));
   const postId = r.content[0].text.match(/post_id: (sp_\d+)/)[1];
   const spendAfter = JSON.parse(fs.readFileSync(path.join(tmp, 'state', 'state.json'), 'utf8')).media['user-S'];

@@ -110,7 +110,7 @@ export const config = {
   // ---- Creator Studio: long horizontal videos (assemble_long) + thumbnails ----
   limitLongVideosPerDay: int('LIMIT_LONG_VIDEOS_PER_DAY', 2), // 0 disables assemble_long
   maxLongMinutes: int('MAX_LONG_MINUTES', 20),
-  longWaitSeconds: int('LONG_WAIT_SECONDS', 90), // how long one tool call waits for a render
+  longWaitSeconds: int('LONG_WAIT_SECONDS', 240), // how long one tool call waits for a render
   longFps: int('LONG_FPS', 25),
   limitThumbnailsPerDay: int('LIMIT_THUMBNAILS_PER_DAY', 30), // 0 disables make_thumbnail
 
@@ -122,7 +122,7 @@ export const config = {
   limitPostsPerDay: int('LIMIT_POSTS_PER_DAY', 10),
   // Charged per account a post goes to (Post for Me bills $10 per 1,000 successful account-posts).
   socialPostFeeUsd: num('SOCIAL_POST_FEE_USD', 0),
-  socialStatusWaitMs: int('SOCIAL_STATUS_WAIT_MS', 8000),
+  socialWaitSeconds: int('SOCIAL_WAIT_SECONDS', 200), // social_publish waits this long for the final result
 
   // LibreChat rejects MCP images above 10 MB (MCP_IMAGE_DATA_MAX_BYTES); stay safely below.
   // How generated images are shown in chat:

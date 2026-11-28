@@ -45,6 +45,8 @@ import { importMedia } from './imports.js';
 
 const PCM_ONLY_PREFIXES = ['google/gemini', 'heygen/']; // per OpenRouter TTS docs: these return only pcm
 const TERMINAL = new Set(['completed', 'failed', 'cancelled', 'expired']);
+const AUTO = ' Do this right away in the same reply, without waiting for the user to ask again. Keep calling it until the result is ready or failed, then show it.';
+
 const sleep = (ms, signal) =>
   new Promise((r) => {
     const t = setTimeout(r, ms);
@@ -293,7 +295,7 @@ async function videoOutcome(jobId, job) {
     content: [
       text(
         `Video is still generating (status: ${job.status}). Job ID: ${jobId}. ` +
-          `Tell the user it is in progress, then call check_video_status with this job_id to get the result.`,
+          `Tell the user in one line it is in progress, then immediately call check_video_status with this job_id.${AUTO}`,
       ),
     ],
   };
@@ -866,7 +868,7 @@ function buildServer(userId) {
             text(
               `The long video is still being built (status: ${job.status}, ${job.progress}; job_id: ${job.id}; ` +
                 `${(job.seconds / 60).toFixed(1)} min of video usually takes about ${etaMin} min to render). Tell the user it is in ` +
-                'progress and roughly how long it takes, then call get_long_video with this job_id (each call waits a few minutes).',
+                'progress and roughly how long it takes, then immediately call get_long_video with this job_id (each call waits a few minutes).' + AUTO,
             ),
           ],
         };
@@ -1067,7 +1069,7 @@ function buildServer(userId) {
           content: [
             text(
               `Still ${meta.status} (source_id: ${meta.id}). Tell the user it is in progress, then call get_video_transcript ` +
-                'with this source_id again (it waits up to a few minutes each time).',
+                'with this source_id again right away (it waits up to a few minutes each time).' + AUTO,
             ),
           ],
         };
@@ -1332,7 +1334,7 @@ function buildServer(userId) {
           ai_generated: z.boolean().optional().describe('Default true'),
         },
       },
-      async (args) => {
+      async (args, ctx) => {
         if (userId === 'anonymous') return anon();
         if (args.mode === 'schedule' && !args.scheduled_for) return fail('scheduled_for is required when mode is schedule.');
         for (const u of args.media_urls) {
@@ -1359,26 +1361,38 @@ function buildServer(userId) {
           logUsage({ kind: 'post', userId, mode: args.mode, postId: r.postId, status: r.status, targets: args.targets.length, charged });
 
           let extra = '';
+          let done = args.mode !== 'now';
           if (args.mode === 'now') {
-            // most text/image posts finish within seconds; videos keep uploading in the background
-            await new Promise((res) => setTimeout(res, config.socialStatusWaitMs));
-            try {
-              extra = '\n' + describeResults(await social.postStatus(userId, r.postId));
-            } catch {
-              /* status is optional here */
+            // wait for the platforms so the user sees the final result (links) in one answer
+            const signal = ctx?.signal;
+            const deadline = Date.now() + config.socialWaitSeconds * 1000;
+            let st = null;
+            while (Date.now() < deadline && !signal?.aborted) {
+              await sleep(st ? 5000 : 3000, signal);
+              try {
+                st = await social.postStatus(userId, r.postId);
+              } catch {
+                /* keep waiting */
+              }
+              if (st && !st.pending) break;
             }
+            if (st) extra = '\n' + describeResults(st);
+            done = !!st && !st.pending;
           }
           const head =
             args.mode === 'schedule'
               ? `Scheduled for ${r.scheduledAt} (UTC) on ${r.accounts.map((a) => a.platform).join(', ')}.`
               : args.mode === 'draft'
                 ? 'Saved as a draft (not published).'
-                : `Sent for publishing to ${r.accounts.map((a) => a.platform).join(', ')}.`;
-          return {
-            content: [
-              text(`${head} post_id: ${r.postId}${extra}\nUse social_post_status with this post_id to see the final result and links.`),
-            ],
-          };
+                : done
+                  ? 'Publishing finished.'
+                  : `Sent for publishing to ${r.accounts.map((a) => a.platform).join(', ')}.`;
+          const tail = done
+            ? args.mode === 'now'
+              ? '\nShow the user each platform result with its link (and the reason for any failure).'
+              : ''
+            : `\nSome uploads are still processing. Tell the user in one line, then immediately call social_post_status with this post_id.${AUTO}`;
+          return { content: [text(`${head} post_id: ${r.postId}${extra}${tail}`)] };
         } catch (err) {
           return socialFail(err);
         } finally {
