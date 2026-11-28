@@ -81,11 +81,13 @@ const escAttr = (s) => String(s).replace(/&/g, '&amp;').replace(/"/g, '&quot;').
 
 function playerHtml(tag, url, mimeType) {
   const media =
-    tag === 'video'
+    tag === 'image'
+      ? `<a href="${escAttr(url)}" target="_blank" rel="noopener"><img src="${escAttr(url)}" alt="" style="display:block;max-width:100%;max-height:520px;border-radius:12px"></a>`
+      : tag === 'video'
       ? `<video controls playsinline preload="metadata" style="display:block;width:100%;max-height:480px;border-radius:12px;background:#000"><source src="${escAttr(url)}" type="${escAttr(mimeType)}"></video>`
       : `<audio controls preload="metadata" style="display:block;width:100%"><source src="${escAttr(url)}" type="${escAttr(mimeType)}"></audio>`;
   // ui-size-change lets LibreChat (@mcp-ui/client autoResizeIframe) fit the iframe height.
-  return `<!doctype html><html><head><meta charset="utf-8"><style>html,body{margin:0;padding:0;background:transparent}</style></head><body>${media}<script>(function(){function s(){parent.postMessage({type:'ui-size-change',payload:{height:document.documentElement.scrollHeight}},'*')}window.addEventListener('load',s);var m=document.querySelector('${tag}');if(m)m.addEventListener('loadedmetadata',s);if(window.ResizeObserver)new ResizeObserver(s).observe(document.body);s()})();</script></body></html>`;
+  return `<!doctype html><html><head><meta charset="utf-8"><style>html,body{margin:0;padding:0;background:transparent}</style></head><body>${media}<script>(function(){function s(){parent.postMessage({type:'ui-size-change',payload:{height:document.documentElement.scrollHeight}},'*')}window.addEventListener('load',s);var m=document.querySelector('${tag === 'image' ? 'img' : tag}');if(m){m.addEventListener('loadedmetadata',s);m.addEventListener('load',s)}if(window.ResizeObserver)new ResizeObserver(s).observe(document.body);s()})();</script></body></html>`;
 }
 
 function playerResource(kind, id, url, mimeType) {
@@ -99,20 +101,57 @@ function playerResource(kind, id, url, mimeType) {
   };
 }
 
-/** Builds a chat-displayable image (<= previewMaxBytes, png/jpeg/webp) from any image bytes. */
+/** Builds a small chat-displayable image (<= previewMaxBytes / previewMaxSide, jpeg) from any image bytes. */
 async function toPreview(bytes, mediaType) {
-  const okType = ['image/png', 'image/jpeg', 'image/webp'].includes(mediaType);
-  if (okType && bytes.length <= config.previewMaxBytes) return { bytes, mimeType: mediaType };
-  let quality = 88;
+  let quality = 85;
   let out;
   do {
     out = await sharp(bytes, { animated: false })
-      .resize({ width: 2048, height: 2048, fit: 'inside', withoutEnlargement: true })
+      .resize({ width: config.previewMaxSide, height: config.previewMaxSide, fit: 'inside', withoutEnlargement: true })
       .jpeg({ quality })
       .toBuffer();
     quality -= 12;
   } while (out.length > config.previewMaxBytes && quality > 30);
   return { bytes: out, mimeType: 'image/jpeg' };
+}
+
+/**
+ * How one saved image is shown in chat. "link" mode returns a tiny HTML card that loads the file from
+ * /media/ (the model must place its UI Resource Marker); "inline" returns a shrunk copy of the picture.
+ * Returns { item, shown } where shown says what the model must do.
+ */
+async function imageItem(bytes, mediaType, saved) {
+  if (config.imagePreview !== 'inline' && saved?.url) {
+    return { item: playerResource('image', saved.fileName.split('.')[0], saved.url, mediaType), marker: true };
+  }
+  const preview = await toPreview(bytes, mediaType);
+  return { item: { type: 'image', data: preview.bytes.toString('base64'), mimeType: preview.mimeType }, marker: false };
+}
+
+const imageShowText = (marker, n = 1) =>
+  marker
+    ? ` Show ${n > 1 ? 'them' : 'it'} by placing ${n > 1 ? 'each' : 'the'} UI Resource Marker given below in your reply (do not repeat images as markdown).`
+    : ` ${n > 1 ? 'They are' : 'It is'} already displayed to the user; do not repeat ${n > 1 ? 'them' : 'it'} as markdown.`;
+
+
+// Voices each speech model really accepts (from OpenRouter's model list), cached for an hour.
+const voiceCache = new Map();
+async function validVoice(model, rejected) {
+  let entry = voiceCache.get(model);
+  if (!entry || Date.now() - entry.at > 3_600_000) {
+    try {
+      const all = await or.listSpeechModels();
+      const found = all.find((x) => x.id === model);
+      entry = { at: Date.now(), voices: (found?.supported_voices ?? []).map(String) };
+      voiceCache.set(model, entry);
+    } catch {
+      return null;
+    }
+  }
+  const voices = entry.voices.filter((v) => v !== rejected);
+  if (!voices.length) return null;
+  const want = [config.defaultTtsVoice, 'george', 'Rachel', 'Adam'].map((v) => String(v || '').toLowerCase());
+  return voices.find((v) => want.includes(v.toLowerCase())) ?? voices[0];
 }
 
 /** Convert wav / raw pcm16 (48 kHz stereo, Lyria's native rate) to mp3 with ffmpeg. */
@@ -269,6 +308,7 @@ function buildServer(userId) {
         const items = Array.isArray(json?.data) ? json.data : [];
         const content = [];
         const links = [];
+        let useMarker = false;
         for (const item of items) {
           let bytes;
           if (item.b64_json) bytes = Buffer.from(item.b64_json, 'base64');
@@ -277,8 +317,9 @@ function buildServer(userId) {
           const mediaType = item.media_type || 'image/png';
           const saved = saveMedia(bytes, mediaType);
           if (saved.url) links.push(saved.url);
-          const preview = await toPreview(bytes, mediaType);
-          content.push({ type: 'image', data: preview.bytes.toString('base64'), mimeType: preview.mimeType });
+          const shown = await imageItem(bytes, mediaType, saved);
+          useMarker = shown.marker;
+          content.push(shown.item);
         }
         if (!content.length) {
           console.error('[generate_image] no image in response:', JSON.stringify(json).slice(0, 1500));
@@ -292,8 +333,9 @@ function buildServer(userId) {
         logUsage({ kind: 'image', userId, model: m.model, count: content.length, cost: json?.usage?.cost ?? null, charged: imgCharged });
         content.unshift(
           text(
-            `Generated ${content.length} image(s) with ${m.model}. They are already displayed to the user; do not repeat them as markdown.` +
-              (links.length ? ` Full-resolution download link(s): ${links.join(' , ')}` : ''),
+            `Generated ${content.length} image(s) with ${m.model}.` +
+              imageShowText(useMarker, content.length) +
+              (links.length ? ` Full-resolution download link(s), use these exact links in other tools: ${links.join(' , ')}` : ''),
           ),
         );
         return { content };
@@ -461,7 +503,8 @@ function buildServer(userId) {
         description:
           'Turn text into spoken audio (MP3) via OpenRouter and show an audio player. ' +
           `Allowed models: ${config.ttsModels.join(', ')} (default ${config.ttsModels[0]}, default voice ${config.defaultTtsVoice}). ` +
-          'Voice IDs are model-specific; use list_media_models with kind=speech to see them.',
+          'The default voice speaks every language (Azerbaijani, Turkish, Russian, English…) — just pass text in that language. ' +
+          'Only pass voice with an exact ID from list_media_models kind=speech; never invent names like "tr-TR-female".',
         inputSchema: {
           text: z.string().min(1).describe('Text to speak'),
           model: z.string().optional(),
@@ -494,10 +537,20 @@ function buildServer(userId) {
         if (args.speed) body.speed = args.speed;
 
         let audio;
+        let voiceNote = '';
         try {
           audio = await or.synthesizeSpeech(body);
         } catch (err) {
-          return orError(err);
+          // invalid voice (made-up name, or a DEFAULT_TTS_VOICE from another provider): pick a real one and retry once
+          if (err?.status !== 400 || !/voice/i.test(String(err.message))) return orError(err);
+          const valid = await validVoice(m.model, body.voice);
+          if (!valid) return orError(err);
+          try {
+            audio = await or.synthesizeSpeech({ ...body, voice: valid });
+            voiceNote = args.voice ? ` (voice "${args.voice}" does not exist for this model, so "${valid}" was used; it speaks every language)` : '';
+          } catch (err2) {
+            return orError(err2);
+          }
         }
         const mimeType = audio.contentType.split(';')[0];
         const saved = saveMedia(audio.bytes, mimeType);
@@ -510,7 +563,7 @@ function buildServer(userId) {
         return {
           content: [
             text(
-              `Audio is ready. Show the player by placing the UI Resource Marker given below in your reply, ` +
+              `Audio is ready${voiceNote}. Show the player by placing the UI Resource Marker given below in your reply, ` +
                 `and give the direct download link: ${saved.url}`,
             ),
             playerResource('audio', saved.fileName.split('.')[0], saved.url, mimeType),
@@ -557,9 +610,9 @@ function buildServer(userId) {
         const content = [text(`Imported the user's ${r.kind}${size}${len}. Use this exact link in other tools: ${r.url}`)];
         if (r.kind === 'image') {
           const bytes = fs.readFileSync(localMediaPath(r.url));
-          const preview = await toPreview(bytes, r.fileName.endsWith('.png') ? 'image/png' : 'image/jpeg');
-          content.push({ type: 'image', data: preview.bytes.toString('base64'), mimeType: preview.mimeType });
-          content[0].text += ' The image is already displayed to the user.';
+          const shown = await imageItem(bytes, r.fileName.endsWith('.png') ? 'image/png' : 'image/jpeg', r);
+          content.push(shown.item);
+          content[0].text += imageShowText(shown.marker);
         } else {
           content[0].text += ' Show it by placing the UI Resource Marker given below in your reply.';
           content.push(playerResource(r.kind, r.fileName.split('.')[0], r.url, r.kind === 'video' ? 'video/mp4' : 'audio/mpeg'));
@@ -942,13 +995,11 @@ function buildServer(userId) {
         const saved = saveMedia(bytes, 'image/jpeg');
         consumeQuota(userId, 'thumb', 1);
         logUsage({ kind: 'thumbnail', userId });
+        const shown = await imageItem(bytes, 'image/jpeg', saved);
         return {
           content: [
-            text(
-              'Thumbnail ready (1280x720). It is already displayed to the user; do not repeat it as markdown.' +
-                (saved.url ? ` Download link: ${saved.url}` : ''),
-            ),
-            { type: 'image', data: bytes.toString('base64'), mimeType: 'image/jpeg' },
+            text('Thumbnail ready (1280x720).' + imageShowText(shown.marker) + (saved.url ? ` Download link: ${saved.url}` : '')),
+            shown.item,
           ],
         };
       },

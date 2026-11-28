@@ -109,9 +109,11 @@ try {
   // 2. image
   let r = await client.callTool({ name: 'generate_image', arguments: { prompt: 'a red fox', aspect_ratio: '1:1' } });
   assert.ok(!r.isError, JSON.stringify(r));
-  const img = r.content.find((c) => c.type === 'image');
-  assert.equal(img.mimeType, 'image/png');
-  assert.ok(Buffer.from(img.data, 'base64').subarray(1, 4).toString() === 'PNG', 'image data is a real PNG');
+  assert.ok(!r.content.some((c) => c.type === 'image'), 'default: no base64 image enters the chat history');
+  const imgCard = r.content.find((c) => c.type === 'resource');
+  assert.ok(imgCard.resource.uri.startsWith('ui://openrouter-media/image/') && /<img src="http:\/\/\S+\.png"/.test(imgCard.resource.text));
+  assert.ok(imgCard.resource.text.length < 2000, 'image card is tiny');
+  assert.ok(/UI Resource Marker/.test(r.content[0].text));
   const imgReq = seen.findLast((s) => s.path === '/images');
   assert.equal(imgReq.body.model, 'google/gemini-3.1-flash-image');
   assert.equal(imgReq.body.response_format, 'b64_json');
@@ -119,14 +121,13 @@ try {
   const link = r.content[0].text.match(/http:\/\/\S+\/media\/\S+\.png/)[0];
   const dl = await fetch(link);
   assert.equal(dl.status, 200);
-  ok('generate_image -> base64 PNG content + working full-size link');
+  assert.ok(Buffer.from(await dl.arrayBuffer()).subarray(1, 4).toString() === 'PNG', 'full-size file is a real PNG');
+  ok('generate_image -> small ui:// image card (no base64 in chat) + working full-size link');
 
-  // 3. big image gets downscaled under the 8 MB preview cap
+  // 3. big image: card only, the full file stays on the server
   r = await client.callTool({ name: 'generate_image', arguments: { prompt: 'BIG noise' } });
-  const big = r.content.find((c) => c.type === 'image');
-  assert.equal(big.mimeType, 'image/jpeg');
-  assert.ok(Buffer.from(big.data, 'base64').length <= 8 * 1024 * 1024);
-  ok(`oversized image converted to JPEG preview (${(Buffer.from(big.data, 'base64').length / 1e6).toFixed(2)} MB)`);
+  assert.ok(!r.isError && JSON.stringify(r).length < 5000, 'reply stays small even for a huge image');
+  ok(`oversized image -> reply of ${JSON.stringify(r).length} chars`);
 
   // 4. disallowed model + OpenRouter error passthrough
   r = await client.callTool({ name: 'generate_image', arguments: { prompt: 'x', model: 'bad/model' } });
@@ -135,7 +136,7 @@ try {
 
   // 5. quota: limit 4, used 2 -> n=2 is capped to MAX_IMAGES_PER_CALL=2 -> reaches 4, next call fails
   r = await client.callTool({ name: 'generate_image', arguments: { prompt: 'two', n: 5 } });
-  assert.equal(r.content.filter((c) => c.type === 'image').length, 2);
+  assert.equal(r.content.filter((c) => c.type === 'resource').length, 2);
   r = await client.callTool({ name: 'generate_image', arguments: { prompt: 'over' } });
   assert.ok(r.isError && /Daily image limit/.test(r.content[0].text), JSON.stringify(r));
   ok('n capped at 2 per call; daily image quota enforced');
@@ -193,6 +194,10 @@ try {
   assert.ok(aRes.resource.text.includes('<audio'));
   assert.ok(!r.content.some((c) => c.type === 'audio'), 'no raw audio content (LibreChat would dump it as text)');
   ok('generate_speech -> mp3 requested, <audio> player resource, no raw audio blob');
+  r = await client.callTool({ name: 'generate_speech', arguments: { text: 'Merhaba dünya', voice: 'tr-TR-Female' } });
+  assert.ok(!r.isError && /was used/.test(r.content[0].text), JSON.stringify(r));
+  assert.equal(seen.findLast((x) => x.path === '/audio/speech').body.voice, 'en-US-Harper:MAI-Voice-2.1');
+  ok('invented voice name -> retried once with the default voice instead of failing');
 
   // 10. discovery
   r = await client.callTool({ name: 'list_media_models', arguments: { kind: 'image' } });
@@ -415,9 +420,9 @@ try {
 
   r = await lC.callTool({ name: 'make_thumbnail', arguments: { image_url: wideUrl, text: 'Roma *necə* yıxıldı?', position: 'left', color: 'yellow' } });
   assert.ok(!r.isError, JSON.stringify(r));
-  const thumbImg = r.content.find((c) => c.type === 'image');
-  assert.equal(thumbImg.mimeType, 'image/jpeg');
-  const thumbBytes = Buffer.from(thumbImg.data, 'base64');
+  assert.ok(r.content.some((c) => c.type === 'resource' && c.resource.text.includes('<img')));
+  const thumbLink = r.content[0].text.match(/http:\/\/\S+\/media\/[a-f0-9]{32}\.jpg/)[0];
+  const thumbBytes = Buffer.from(await (await fetch(thumbLink)).arrayBuffer());
   const tm = await sharpMeta(thumbBytes);
   assert.deepEqual([tm.width, tm.height, tm.format], [1280, 720, 'jpeg']);
   assert.ok(thumbBytes.length < 2_000_000);
@@ -461,7 +466,7 @@ try {
 
   r = await mC.callTool({ name: 'import_media', arguments: { url: wideUrl } });
   assert.ok(!r.isError, JSON.stringify(r));
-  assert.ok(/Imported the user's image, 1600x900/.test(r.content[0].text) && r.content.some((c) => c.type === 'image'));
+  assert.ok(/Imported the user's image, 1600x900/.test(r.content[0].text) && r.content.some((c) => c.type === 'resource'));
   const impImg = r.content[0].text.match(/http:\/\/\S+\/media\/[a-f0-9]{32}\.jpg/)[0];
   assert.notEqual(impImg, wideUrl);
   r = await mC.callTool({ name: 'import_media', arguments: { url: voiceUrl } });

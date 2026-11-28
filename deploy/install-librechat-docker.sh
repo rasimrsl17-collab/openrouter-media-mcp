@@ -138,6 +138,22 @@ else:
     text += '\nmcpSettings:\n  allowedAddresses:\n    - "openrouter-media:3400"\n'
     print("mcpSettings.allowedAddresses əlavə edildi")
 
+# automatic context compaction: shrink old tool results, then summarize the chat at 60% of the context
+if re.search(r"^summarization:", text, re.M):
+    print("summarization artıq var — keçildi")
+else:
+    if not text.endswith("\n"):
+        text += "\n"
+    text += (
+        "\nsummarization:\n"
+        "  trigger:\n"
+        "    type: 'token_ratio'\n"
+        "    value: 0.6\n"
+        "  contextPruning:\n"
+        "    enabled: true\n"
+    )
+    print("summarization (avtomatik sıxışdırma) əlavə edildi")
+
 # write in place (same inode) so the bind mount in the container sees the change
 with open(path, "r+", encoding="utf-8") as f:
     f.seek(0)

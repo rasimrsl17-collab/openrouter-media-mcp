@@ -125,7 +125,14 @@ export const config = {
   socialStatusWaitMs: int('SOCIAL_STATUS_WAIT_MS', 8000),
 
   // LibreChat rejects MCP images above 10 MB (MCP_IMAGE_DATA_MAX_BYTES); stay safely below.
-  previewMaxBytes: int('PREVIEW_MAX_BYTES', 8 * 1024 * 1024),
+  // How generated images are shown in chat:
+  //  "link"   (default) a small HTML card that loads the picture from /media/ — nothing big enters the chat
+  //           history, so long conversations stay fast and the model's context does not fill up;
+  //  "inline" the picture itself (shrunk to PREVIEW_MAX_SIDE / PREVIEW_MAX_BYTES) as MCP image content,
+  //           so vision models can look at it — every picture then stays in the conversation's context.
+  imagePreview: (process.env.IMAGE_PREVIEW || 'link').trim().toLowerCase(),
+  previewMaxBytes: int('PREVIEW_MAX_BYTES', 200 * 1024),
+  previewMaxSide: int('PREVIEW_MAX_SIDE', 1024),
 };
 
 export function validateConfig() {

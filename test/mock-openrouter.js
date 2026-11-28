@@ -97,6 +97,7 @@ app.get('/videos/:id/content', (req, res) => {
 
 app.post('/audio/speech', (req, res) => {
   if (req.body.response_format !== 'mp3') return res.status(400).json({ error: { message: 'pcm not supported' } });
+  if (/^tr-TR/.test(req.body.voice || '')) return res.status(400).json({ error: { message: 'voice must be an ElevenLabs voice name or voice ID.' } });
   res.set('X-Generation-Id', 'gen-tts-1').type('audio/mpeg').send(Buffer.from('ID3FAKEMP3'.repeat(200)));
 });
 // Speech-to-text: fake words every 0.5 s, enough to cover any audio up to the decoded byte length.
