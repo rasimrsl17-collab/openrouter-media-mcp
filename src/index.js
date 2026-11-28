@@ -45,7 +45,57 @@ import { importMedia } from './imports.js';
 
 const PCM_ONLY_PREFIXES = ['google/gemini', 'heygen/']; // per OpenRouter TTS docs: these return only pcm
 const TERMINAL = new Set(['completed', 'failed', 'cancelled', 'expired']);
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const sleep = (ms, signal) =>
+  new Promise((r) => {
+    const t = setTimeout(r, ms);
+    signal?.addEventListener('abort', () => { clearTimeout(t); r(); }, { once: true });
+  });
+
+/**
+ * Stop button: LibreChat cancels the MCP request. Answer right away instead of
+ * letting the tool run to the end (a render or a model call can take minutes).
+ */
+// The server is stateless (one HTTP request = one McpServer), so LibreChat's cancel
+// notification arrives on a separate request. Running tool calls are kept here by
+// user + JSON-RPC id so that notification can stop them.
+const running = new Map();
+const runKey = (userId, requestId) => `${userId || '-'}:${requestId}`;
+function cancelRunning(userId, requestId) {
+  const ac = running.get(runKey(userId, requestId));
+  if (!ac) return false;
+  ac.abort();
+  return true;
+}
+
+function stoppable(server, userId) {
+  const register = server.registerTool.bind(server);
+  server.registerTool = (name, def, handler) =>
+    register(name, def, (args, extra) => {
+      const ac = new AbortController();
+      const key = runKey(userId, extra?.requestId);
+      running.set(key, ac);
+      if (extra?.signal?.aborted) ac.abort();
+      else extra?.signal?.addEventListener('abort', () => ac.abort(), { once: true });
+      const signal = ac.signal;
+      const work = Promise.resolve().then(() => handler(args, { ...extra, signal }));
+      const stopped = { content: [{ type: 'text', text: 'Stopped by the user.' }], isError: true };
+      return Promise.race([
+        work,
+        new Promise((resolve) => {
+          const onAbort = () => {
+            console.log(`[stop] ${name} cancelled by the user`);
+            work.catch(() => {});
+            resolve(stopped);
+          };
+          if (signal.aborted) onAbort();
+          else signal.addEventListener('abort', onAbort, { once: true });
+        }),
+      ]).finally(() => {
+        if (running.get(key) === ac) running.delete(key);
+      });
+    });
+  return server;
+}
 
 // ---------- helpers -----------------------------------------------------------
 
@@ -220,7 +270,8 @@ async function pollVideo(jobId, maxSeconds, signal) {
   const deadline = Date.now() + maxSeconds * 1000;
   let job = await or.getVideoJob(jobId);
   while (!TERMINAL.has(job.status) && Date.now() < deadline && !signal?.aborted) {
-    await sleep(config.videoPollSeconds * 1000);
+    await sleep(config.videoPollSeconds * 1000, signal);
+    if (signal?.aborted) break;
     job = await or.getVideoJob(jobId);
   }
   return job;
@@ -251,7 +302,7 @@ async function videoOutcome(jobId, job) {
 // ---------- MCP server ----------------------------------------------------------
 
 function buildServer(userId) {
-  const server = new McpServer({ name: 'openrouter-media', version: '1.0.0' });
+  const server = stoppable(new McpServer({ name: 'openrouter-media', version: '1.0.0' }), userId);
 
   // ----- image -----
   if (config.imageModels.length && config.limitImagesPerDay > 0) {
@@ -1486,6 +1537,13 @@ app.post('/mcp', async (req, res) => {
   if (!authorized(req)) {
     res.status(401).json({ jsonrpc: '2.0', error: { code: -32001, message: 'Unauthorized' }, id: null });
     return;
+  }
+  // Stop button: cancel the user's running tool call right away
+  const msgs = Array.isArray(req.body) ? req.body : [req.body];
+  for (const m of msgs) {
+    if (m?.method === 'notifications/cancelled' && m.params?.requestId !== undefined) {
+      cancelRunning(userIdFrom(req), m.params.requestId);
+    }
   }
   const server = buildServer(userIdFrom(req));
   const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined });

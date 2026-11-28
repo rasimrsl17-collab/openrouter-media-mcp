@@ -24,6 +24,7 @@ const znMock = await startPostForMe(ZN_PORT);
 customers.set('user-A', { spend: 1, max_budget: 100 });
 customers.set('user-B', { spend: 0, max_budget: 100 });
 customers.set('user-FREE', { spend: 0.0007, max_budget: 0.0012, models: ['gemma-3-4b-it'] });
+customers.set('user-stop', { spend: 0, max_budget: 100 });
 customers.set('user-C', { spend: 0, max_budget: 0.25 });
 customers.set('user-V', { spend: 0, max_budget: 10 });
 customers.set('user-BLOCKED', { spend: 0, max_budget: 100, blocked: true });
@@ -660,6 +661,22 @@ try {
   r = await anonC.callTool({ name: 'social_list_accounts', arguments: {} });
   assert.ok(r.isError && /signed-in user/.test(r.content[0].text));
   ok('social tools refuse requests without a user id');
+
+  {
+    // Stop button: the tool must answer within ~1 s instead of waiting for the model
+    const ac = new AbortController();
+    const t0 = Date.now();
+    const stopC = await connect({ 'x-api-key': 'sekret', 'x-user-id': 'user-stop' });
+    const call = stopC.callTool({ name: 'generate_image', arguments: { prompt: 'SLOW fox' } }, undefined, { signal: ac.signal });
+    setTimeout(() => ac.abort(), 300);
+    const res = await call.then((x) => ({ resolved: x }), (e) => ({ rejected: String(e) }));
+    assert.ok(res.rejected, JSON.stringify(res).slice(0, 300));
+    for (let i = 0; i < 20 && !logs.includes('[stop] generate_image'); i++) await new Promise((r) => setTimeout(r, 100));
+    assert.ok(logs.includes('[stop] generate_image'), 'server did not see the stop');
+    assert.ok(Date.now() - t0 < 3000, 'stop took too long');
+    ok('Stop: a running tool is cancelled on the server within ~1 s');
+    await stopC.close();
+  }
 
   await client.close();
   await clientB.close();

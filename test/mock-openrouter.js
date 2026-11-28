@@ -22,7 +22,8 @@ const bigPng = await sharp({
   .png({ compressionLevel: 0 })
   .toBuffer();
 
-app.post('/images', (req, res) => {
+app.post('/images', async (req, res) => {
+  if (req.body.prompt.includes('SLOW')) await new Promise((r) => setTimeout(r, 8000));
   if (req.body.model === 'bad/model') return res.status(400).json({ error: { message: 'Unsupported aspect_ratio', code: 400 } });
   const buf = req.body.prompt.includes('BIG') ? bigPng : png;
   const n = req.body.n ?? 1;
