@@ -54,7 +54,7 @@ const proc = spawn(process.execPath, ['src/index.js'], {
     POSTFORME_BASE_URL: `http://127.0.0.1:${ZN_PORT}`,
     SOCIAL_WAIT_SECONDS: '4',
     SOCIAL_POST_FEE_USD: '0.02',
-    LIMIT_SHORTS_PER_DAY: '4',
+    LIMIT_SHORTS_PER_DAY: '5',
     MAX_SHORT_SECONDS: '30',
     MUSIC_DIR: path.join(tmp, 'music'),
     ALLOW_PRIVATE_SOURCE_URLS: 'true', // the test serves the long video from 127.0.0.1
@@ -367,7 +367,7 @@ try {
   assert.ok(!r.isError);
   r = await sC.callTool({ name: 'assemble_short', arguments: { scenes: [{ media_url: sceneUrls[0], seconds: 1 }] } });
   assert.ok(r.isError && /Daily short video limit/.test(r.content[0].text), JSON.stringify(r));
-  ok('daily short-video limit enforced (4)');
+  ok('daily short-video limit enforced (5)');
 
   // ---- long horizontal video + thumbnail ----
   const lC = await connect({ 'x-api-key': 'sekret', 'x-user-id': 'user-L' });
