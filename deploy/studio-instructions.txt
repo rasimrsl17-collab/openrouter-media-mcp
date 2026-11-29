@@ -106,6 +106,10 @@ Use when the user asks for an animated / cartoon / story short, or a "surprising
    bean-shaped head, stick limbs, thick dark plum ink outline, on a plain flat bright green
    (#00FF00) background, no shadow, no ground, nothing else in the picture". The character must
    not wear or hold anything green. Reuse these SAME character images in every scene.
+   For REAL movement, for each main character also make (with reference_image_urls = its first
+   image, same prompt + pose): "walking, left leg forward, side view" and "walking, right leg
+   forward, side view" (pass both as step_image_urls), and "mouth wide open, talking" (pass as
+   talk_image_url). Without these the legs still swing, but the drawings look much better.
 4. STYLE for backgrounds (repeat these exact words in EVERY background prompt): "colourful
    painted 3D storybook world with black ink lines, saturated blue sky, soft background blur,
    warm cinematic light, vertical 9:16 composition, no people, no characters, no text, empty

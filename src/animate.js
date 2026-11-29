@@ -225,7 +225,12 @@ function pose(motion, t, dur, baseX, h) {
   }
   // leg phase -1..1: one leg forward, then the other
   const legs = gait ? Math.sin(Math.PI * gait * t) : 0;
-  return { x, lift, angle, sx: sx * scale, sy: sy * scale, visible, gait, legs, talking };
+  // overlapping action: the head follows the body a little late; talking adds small nods
+  let head = 0;
+  if (gait) head = Math.sin(Math.PI * gait * t - 0.9);
+  else if (talking) head = 0.7 * Math.sin(2 * Math.PI * 1.7 * t) * Math.sin(2 * Math.PI * 0.45 * t);
+  else head = 0.25 * Math.sin((2 * Math.PI * t) / 2.6);
+  return { x, lift, angle, sx: sx * scale, sy: sy * scale, visible, gait, legs, talking, head };
 }
 
 /**
@@ -259,6 +264,22 @@ function swingLegs(data, w, h, amount) {
       const x1 = half === 0 ? mid : w;
       for (let x = x0; x < x1; x++) put(x + pad + d, y, (y * w + x) * 4);
     }
+  }
+  return { data: out, width: ow, height: h };
+}
+
+/** Shifts the head (top of the card) sideways by dx px, blending smoothly into the neck. */
+function swayHead(img, dx) {
+  const { data, width: w, height: h } = img;
+  const pad = Math.ceil(Math.abs(dx)) + 1;
+  const ow = w + 2 * pad;
+  const out = Buffer.alloc(ow * h * 4);
+  const neck0 = Math.round(h * 0.26);
+  const neck1 = Math.round(h * 0.4);
+  for (let y = 0; y < h; y++) {
+    const k = y <= neck0 ? 1 : y >= neck1 ? 0 : 1 - (y - neck0) / (neck1 - neck0);
+    const d = Math.round(dx * k);
+    data.copy(out, (y * ow + pad + d) * 4, y * w * 4, (y + 1) * w * 4);
   }
   return { data: out, width: ow, height: h };
 }
@@ -402,6 +423,9 @@ export async function renderScene({ backgroundFile, characters = [], seconds, ca
     for (let f = 0; f < frames; f++) {
       const t = f / FPS;
       bg.copy(canvas);
+      const v = cameraView(camera, t, seconds, impactAt);
+      // parallax: characters are closer than the background, so they slide a bit more with the camera
+      const par = -Math.round((v.left + v.width / 2 - CW / 2) * 0.3);
       for (const c of cast) {
         const lt = t - (c.start ?? 0);
         if (lt < 0) continue;
@@ -409,7 +433,7 @@ export async function renderScene({ backgroundFile, characters = [], seconds, ca
         // contact shadow stays on the ground, shrinks when the character is in the air
         const fade = clamp(1 - ps.lift / (0.6 * c.h), 0.25, 1);
         const sh = c.shadow;
-        blend(canvas, sh.data, sh.width, sh.height, Math.round(ps.x - sh.width / 2), Math.round(groundY - sh.height / 2), fade);
+        blend(canvas, sh.data, sh.width, sh.height, Math.round(ps.x + par - sh.width / 2), Math.round(groundY - sh.height / 2), fade);
         // transformed character card
         // which drawing: a walking step, the talking frame, swinging legs, or the base drawing
         let src = { data: c.data, w: c.w, h: c.h };
@@ -435,6 +459,19 @@ export async function renderScene({ backgroundFile, characters = [], seconds, ca
           src = c.talkFrame;
           variant = 'talk';
         }
+        const headDx = Math.round(ps.head * 0.035 * c.h / 2) * 2; // px, even steps for the cache
+        if (headDx !== 0) {
+          const hv = variant + '|h' + headDx;
+          let hs = c.legCache.get(hv);
+          if (!hs) {
+            const r = swayHead({ data: src.data, width: src.w, height: src.h }, headDx);
+            hs = { data: r.data, w: r.width, h: r.height };
+            if (c.legCache.size > 400) c.legCache.delete(c.legCache.keys().next().value);
+            c.legCache.set(hv, hs);
+          }
+          src = hs;
+          variant = hv;
+        }
         const w = Math.max(2, Math.round(src.w * ps.sx));
         const h = Math.max(2, Math.round(src.h * ps.sy));
         // walk/idle cycles repeat the same few poses: transform each pose once and reuse it
@@ -455,13 +492,12 @@ export async function renderScene({ backgroundFile, characters = [], seconds, ca
         const th = (angle * Math.PI) / 180;
         const footX = -(h / 2) * Math.sin(th);
         const footY = (h / 2) * Math.cos(th);
-        const ax = ps.x;
+        const ax = ps.x + par;
         const ay = groundY - ps.lift;
         const left = Math.round(ax - footX - info.width / 2);
         const top = Math.round(ay - footY - info.height / 2);
         blend(canvas, data, info.width, info.height, left, top);
       }
-      const v = cameraView(camera, t, seconds, impactAt);
       const frame = await sharp(canvas, { raw: { width: CW, height: CH, channels: 3 } })
         .extract(v)
         .resize(W, H, { kernel: 'linear' })
