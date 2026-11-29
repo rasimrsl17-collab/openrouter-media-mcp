@@ -52,6 +52,31 @@ export async function keyCharacter(file) {
     .raw()
     .toBuffer({ resolveWithObject: true });
   const { width, height } = info;
+  // Background colour = median of the border pixels. Image models rarely give pure #00FF00:
+  // mint, teal or dark green backgrounds are common, so key by distance to the real colour.
+  const rs = [];
+  const gs = [];
+  const bs = [];
+  const step = Math.max(1, Math.floor((width + height) / 400));
+  const sample = (x, y) => {
+    const i = (y * width + x) * 4;
+    rs.push(data[i]);
+    gs.push(data[i + 1]);
+    bs.push(data[i + 2]);
+  };
+  for (let x = 0; x < width; x += step) {
+    sample(x, 0);
+    sample(x, height - 1);
+  }
+  for (let y = 0; y < height; y += step) {
+    sample(0, y);
+    sample(width - 1, y);
+  }
+  const med = (a) => a.sort((p, q) => p - q)[a.length >> 1];
+  const br = med(rs);
+  const bg = med(gs);
+  const bb = med(bs);
+  const greenBg = bg - Math.max(br, bb) > 25;
   let keyed = 0;
   let minX = width;
   let minY = height;
@@ -63,15 +88,16 @@ export async function keyCharacter(file) {
       const r = data[i];
       const g = data[i + 1];
       const b = data[i + 2];
-      const d = g - Math.max(r, b);
+      const dist = Math.sqrt((r - br) ** 2 + (g - bg) ** 2 + (b - bb) ** 2);
       let a = data[i + 3];
-      if (d > 10) {
-        // green: the stronger the green, the more transparent; remove green spill on edges
-        const k = clamp((d - 28) / 50, 0, 1);
+      // close to the background colour -> transparent; soft edge between 45 and 95
+      const k = clamp((95 - dist) / 50, 0, 1);
+      if (k > 0) {
         a = Math.round(a * (1 - k));
-        data[i + 1] = Math.max(r, b);
         if (k > 0.5) keyed++;
       }
+      // remove green spill on the edges of the character
+      if (greenBg && a > 0 && g > Math.max(r, b)) data[i + 1] = Math.max(r, b) + Math.round((g - Math.max(r, b)) * 0.25);
       data[i + 3] = a;
       if (a > 24) {
         if (x < minX) minX = x;
@@ -83,7 +109,7 @@ export async function keyCharacter(file) {
   }
   if (keyed < width * height * 0.12) {
     throw new StudioError(
-      'A character image has no flat green background. Generate each character alone, full body, on a plain bright green (#00FF00) background.',
+      'A character image has no plain flat background. Generate each character alone, full body, on a plain bright green (#00FF00) background.',
     );
   }
   if (maxX < minX || maxY < minY) throw new StudioError('A character image is empty after removing the green background.');

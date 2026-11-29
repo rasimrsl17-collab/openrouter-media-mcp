@@ -49,6 +49,8 @@ const PCM_ONLY_PREFIXES = ['google/gemini', 'heygen/']; // per OpenRouter TTS do
 const TERMINAL = new Set(['completed', 'failed', 'cancelled', 'expired']);
 const AUTO = ' Do this right away in the same reply, without waiting for the user to ask again. Keep calling it until the result is ready or failed, then show it.';
 
+const WORKING = ' This is a working file for the video: it is NOT shown in the chat. Do not show, list or describe it to the user; continue with the next step and show only the finished video.';
+
 const sleep = (ms, signal) =>
   new Promise((r) => {
     const t = setTimeout(r, ms);
@@ -315,7 +317,7 @@ function buildServer(userId) {
       {
         title: 'Generate image',
         description:
-          'Generate images from a text prompt via OpenRouter. The image is shown to the user automatically. ' +
+          'Generate images from a text prompt via OpenRouter. Set show true when the user asked for the image itself; for scenes, backgrounds and characters of a video leave show out (nothing appears in the chat). ' +
           `Allowed models: ${config.imageModels.join(', ')} (default ${config.imageModels[0]}). ` +
           'Write the prompt in English for best results, describing subject, style, lighting and composition. ' +
           'For a series of scenes in ONE consistent style, repeat the same style words in every prompt, and pass the /media/ ' +
@@ -334,6 +336,10 @@ function buildServer(userId) {
               'Image URLs to use as references (e.g. a /media/ link of an earlier image) to keep the same style or ' +
                 'character across scenes, or to edit an image. Only some models accept references; see list_media_models.',
             ),
+          show: z
+            .boolean()
+            .optional()
+            .describe('true only when this file itself is what the user asked for. Leave it out (false) when it is a step of a video: then nothing is shown in the chat.'),
         },
       },
       async (args) => {
@@ -372,25 +378,33 @@ function buildServer(userId) {
           const mediaType = item.media_type || 'image/png';
           const saved = saveMedia(bytes, mediaType);
           if (saved.url) links.push(saved.url);
-          const shown = await imageItem(bytes, mediaType, saved);
-          useMarker = shown.marker;
-          content.push(shown.item);
+          if (args.show || !saved.url) {
+            const shown = await imageItem(bytes, mediaType, saved);
+            useMarker = shown.marker;
+            content.push(shown.item);
+          } else {
+            content.push(null);
+          }
         }
         if (!content.length) {
           console.error('[generate_image] no image in response:', JSON.stringify(json).slice(0, 1500));
           return fail('OpenRouter returned no image for this request. Try a different prompt or model.');
         }
 
-        consumeQuota(userId, 'image', content.length);
-        const imgCost = typeof json?.usage?.cost === 'number' ? json.usage.cost : config.estimateImageUsd * content.length;
+        const made = content.length;
+        const visible = content.filter(Boolean);
+        content.length = 0;
+        content.push(...visible);
+        consumeQuota(userId, 'image', made);
+        const imgCost = typeof json?.usage?.cost === 'number' ? json.usage.cost : config.estimateImageUsd * made;
         const imgCharged = imgCost * config.costMarkup;
         addMediaSpend(userId, imgCharged);
-        logUsage({ kind: 'image', userId, model: m.model, count: content.length, cost: json?.usage?.cost ?? null, charged: imgCharged });
+        logUsage({ kind: 'image', userId, model: m.model, count: made, cost: json?.usage?.cost ?? null, charged: imgCharged });
         content.unshift(
           text(
-            `Generated ${content.length} image(s) with ${m.model}.` +
-              imageShowText(useMarker, content.length) +
-              (links.length ? ` Full-resolution download link(s), use these exact links in other tools: ${links.join(' , ')}` : ''),
+            `Generated ${made} image(s) with ${m.model}.` +
+              (visible.length ? imageShowText(useMarker, visible.length) : WORKING) +
+              (links.length ? ` Full-resolution link(s), use these exact links (complete, with the extension) in other tools: ${links.join(' , ')}` : ''),
           ),
         );
         return { content };
@@ -581,6 +595,10 @@ function buildServer(userId) {
           voice: z.string().optional(),
           instructions: z.string().optional().describe('Tone/pacing guidance, only some models use it'),
           speed: z.number().min(0.25).max(4).optional().describe('Speaking speed. Not supported by ElevenLabs models (it is ignored there); usually leave it out.'),
+          show: z
+            .boolean()
+            .optional()
+            .describe('true only when this file itself is what the user asked for. Leave it out (false) when it is a step of a video: then nothing is shown in the chat.'),
         },
       },
       async (args) => {
@@ -644,6 +662,9 @@ function buildServer(userId) {
         addMediaSpend(userId, ttsCharged);
         logUsage({ kind: 'tts', userId, model: m.model, chars: args.text.length, generationId: audio.generationId, charged: ttsCharged });
 
+        if (!args.show) {
+          return { content: [text(`Voiceover ready${voiceNote}. Use this exact link as voiceover_url: ${saved.url}.${WORKING}`)] };
+        }
         return {
           content: [
             text(
@@ -724,6 +745,10 @@ function buildServer(userId) {
           length: z.enum(['clip', 'song']).optional().describe('clip = ~30 s (default, cheaper), song = full length'),
           instrumental: z.boolean().optional().describe('No vocals (default true unless lyrics are given)'),
           lyrics: z.string().max(3000).optional().describe('Song lyrics for vocals'),
+          show: z
+            .boolean()
+            .optional()
+            .describe('true only when this file itself is what the user asked for. Leave it out (false) when it is a step of a video: then nothing is shown in the chat.'),
         },
       },
       async (args) => {
@@ -761,6 +786,9 @@ function buildServer(userId) {
           const charged = cost * config.costMarkup;
           addMediaSpend(userId, charged);
           logUsage({ kind: 'music', userId, model, cost: r.cost, charged });
+          if (!args.show) {
+            return { content: [text(`Music ready. Use this exact link as music_url: ${saved.url}.${WORKING}`)] };
+          }
           return {
             content: [
               text(
@@ -1318,9 +1346,8 @@ function buildServer(userId) {
           musicFile = localMediaPath(args.music_url);
           if (!musicFile || kindOf(musicFile) !== 'audio') return fail('music_url must be an audio link created by generate_music (…/media/….mp3).');
         } else if (args.music) {
-          const t = pickMusic(args.music);
-          if (!t) return fail(`No music track matches "${args.music}".`);
-          musicFile = t.file;
+          const t = pickMusic(args.music) || listMusic()[0];
+          if (t) musicFile = t.file;
         }
         const content = [];
         const links = [];
@@ -1434,7 +1461,7 @@ function buildServer(userId) {
           'has seen the final video and caption and explicitly said yes to posting them to the named accounts. ' +
           'Media must be links created by this server (e.g. the assemble_short or cut_clips result). ' +
           'Videos made with AI images/voices are labelled as AI-generated on TikTok, YouTube and X (keep ai_generated true for them; ' +
-          "set it false only for clips of the user's own real footage). Uploads finish in the background: check with social_post_status." +
+          "set it false only for clips of the user's own real footage). With mode now it waits for the platforms and returns the post links." +
           (config.socialPostFeeUsd > 0 ? ` Costs $${(config.socialPostFeeUsd * config.costMarkup).toFixed(3)} credit per account posted to.` : ''),
         inputSchema: {
           media_urls: z.array(z.string().url()).min(1).max(10).describe('Usually one: the video link'),

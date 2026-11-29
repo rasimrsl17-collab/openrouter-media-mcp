@@ -25,6 +25,7 @@ customers.set('user-A', { spend: 1, max_budget: 100 });
 customers.set('user-B', { spend: 0, max_budget: 100 });
 customers.set('user-FREE', { spend: 0.0007, max_budget: 0.0012, models: ['gemma-3-4b-it'] });
 customers.set('user-stop', { spend: 0, max_budget: 100 });
+customers.set('user-hidden', { spend: 0, max_budget: 100 });
 customers.set('user-C', { spend: 0, max_budget: 0.25 });
 customers.set('user-V', { spend: 0, max_budget: 10 });
 customers.set('user-BLOCKED', { spend: 0, max_budget: 100, blocked: true });
@@ -108,7 +109,7 @@ try {
   ok('tools listed: ' + tools.join(', '));
 
   // 2. image
-  let r = await client.callTool({ name: 'generate_image', arguments: { prompt: 'a red fox', aspect_ratio: '1:1' } });
+  let r = await client.callTool({ name: 'generate_image', arguments: { prompt: 'a red fox', aspect_ratio: '1:1', show: true } });
   assert.ok(!r.isError, JSON.stringify(r));
   assert.ok(!r.content.some((c) => c.type === 'image'), 'default: no base64 image enters the chat history');
   const imgCard = r.content.find((c) => c.type === 'resource');
@@ -124,6 +125,11 @@ try {
   assert.equal(dl.status, 200);
   assert.ok(Buffer.from(await dl.arrayBuffer()).subarray(1, 4).toString() === 'PNG', 'full-size file is a real PNG');
   ok('generate_image -> small ui:// image card (no base64 in chat) + working full-size link');
+  const hidC = await connect({ 'x-api-key': 'sekret', 'x-user-id': 'user-hidden' });
+  r = await hidC.callTool({ name: 'generate_image', arguments: { prompt: 'scene for a video' } });
+  assert.ok(!r.isError && !r.content.some((c) => c.type !== 'text') && /NOT shown/.test(r.content[0].text) && /\/media\/[a-f0-9]{32}\.png/.test(r.content[0].text), JSON.stringify(r));
+  ok('generate_image without show: working file only (link, nothing shown in chat)');
+  await hidC.close();
 
   // 3. big image: card only, the full file stays on the server
   r = await client.callTool({ name: 'generate_image', arguments: { prompt: 'BIG noise' } });
@@ -136,7 +142,7 @@ try {
   ok('non-allowlisted model is refused before calling OpenRouter');
 
   // 5. quota: limit 4, used 2 -> n=2 is capped to MAX_IMAGES_PER_CALL=2 -> reaches 4, next call fails
-  r = await client.callTool({ name: 'generate_image', arguments: { prompt: 'two', n: 5 } });
+  r = await client.callTool({ name: 'generate_image', arguments: { prompt: 'two', n: 5, show: true } });
   assert.equal(r.content.filter((c) => c.type === 'resource').length, 2);
   r = await client.callTool({ name: 'generate_image', arguments: { prompt: 'over' } });
   assert.ok(r.isError && /Daily image limit/.test(r.content[0].text), JSON.stringify(r));
@@ -190,7 +196,7 @@ try {
   ok('generate_video wait:false returns the job at once; check_video_status collects it');
 
   // 9. speech
-  r = await client.callTool({ name: 'generate_speech', arguments: { text: 'Salam dünya' } });
+  r = await client.callTool({ name: 'generate_speech', arguments: { text: 'Salam dünya', show: true } });
   assert.ok(!r.isError, JSON.stringify(r));
   const sReq = seen.findLast((s) => s.path === '/audio/speech');
   assert.deepEqual(
@@ -447,7 +453,7 @@ try {
   // ---- music + import_media ----
   const mC = await connect({ 'x-api-key': 'sekret', 'x-user-id': 'user-M' });
   customers.set('user-M', { spend: 0, max_budget: 10 });
-  r = await mC.callTool({ name: 'generate_music', arguments: { prompt: 'calm lo-fi piano, 80 bpm' } });
+  r = await mC.callTool({ name: 'generate_music', arguments: { prompt: 'calm lo-fi piano, 80 bpm', show: true } });
   assert.ok(!r.isError, JSON.stringify(r));
   const ms = musicSeen.at(-1);
   assert.equal(ms.model, 'google/lyria-3-clip-preview');

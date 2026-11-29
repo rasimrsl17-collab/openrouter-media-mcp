@@ -47,9 +47,9 @@ export const config = {
   defaultTtsVoice: process.env.DEFAULT_TTS_VOICE || 'en-US-Harper:MAI-Voice-2.1',
 
   // Per-user daily limits (UTC day). 0 disables the tool.
-  limitImagesPerDay: int('LIMIT_IMAGES_PER_DAY', 20),
+  limitImagesPerDay: int('LIMIT_IMAGES_PER_DAY', 150),
   limitVideosPerDay: int('LIMIT_VIDEOS_PER_DAY', 20),
-  limitTtsPerDay: int('LIMIT_TTS_PER_DAY', 30),
+  limitTtsPerDay: int('LIMIT_TTS_PER_DAY', 80),
 
   // Cost caps.
   maxImagesPerCall: int('MAX_IMAGES_PER_CALL', 2),
