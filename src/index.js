@@ -1234,6 +1234,15 @@ function buildServer(userId) {
                   .max(3)
                   .optional()
                   .describe('Optional: 2 extra drawings of the SAME character mid-step (left leg forward, right leg forward), same green background. Walking/running then flips between them like a real cartoon. Without them the legs still swing.'),
+                // --- rig service ---
+                ...(config.rigServiceUrl
+                  ? {
+                      rig: z
+                        .enum(animate.RIG_MOTIONS)
+                        .optional()
+                        .describe('Skeleton animation: arms, legs and body really bend (walk, wave, jump, dab, jumping_jacks, dance). Needs a FRONT-facing full-body character with arms a little away from the body and legs apart. Combine with motion for moving across the screen (e.g. rig walk + walk_in_from_left).'),
+                    }
+                  : {}),
                 talk_image_url: z
                   .string()
                   .url()
