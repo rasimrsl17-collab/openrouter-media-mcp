@@ -12,6 +12,35 @@ import os from 'node:os';
 import path from 'node:path';
 import sharp from 'sharp';
 import { W, H, StudioError } from './studio.js';
+import { config } from './config.js';
+
+// --- rig service ---
+// Skeleton animation (AnimatedDrawings) from the optional rig service: the character's arms, legs and
+// body bend like a real cartoon. Frames come back transparent and are cached per picture/motion/length.
+export const RIG_MOTIONS = ['walk', 'wave', 'jump', 'dab', 'jumping_jacks', 'dance'];
+const rigCache = new Map();
+export async function rigFrames(file, motion, seconds) {
+  const key = `${file}|${motion}|${seconds.toFixed(2)}`;
+  if (rigCache.has(key)) return rigCache.get(key);
+  const res = await fetch(`${config.rigServiceUrl}/animate`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ image: fs.readFileSync(file).toString('base64'), motion, seconds }),
+    signal: AbortSignal.timeout(240_000),
+  });
+  const j = await res.json().catch(() => ({}));
+  if (!res.ok || !Array.isArray(j.frames) || !j.frames.length) throw new Error(j.error || `rig service HTTP ${res.status}`);
+  const frames = [];
+  for (const b64 of j.frames) {
+    const { data, info } = await sharp(Buffer.from(b64, 'base64')).ensureAlpha().raw().toBuffer({ resolveWithObject: true });
+    frames.push({ data, w: info.width, h: info.height });
+  }
+  const out = { fps: j.fps || 30, groundY: j.ground_y, charH: j.char_height || frames[0].h, frames };
+  if (rigCache.size > 20) rigCache.delete(rigCache.keys().next().value);
+  rigCache.set(key, out);
+  return out;
+}
+// --- end rig service ---
 
 const FPS = 30;
 const PAD = 1.15; // the canvas is larger than the frame so the camera can move
@@ -377,6 +406,26 @@ export async function renderScene({ backgroundFile, characters = [], seconds, ca
     const steps = [];
     for (const f of c.stepFiles ?? []) steps.push(await loadPose(f));
     const talkFrame = c.talkFile ? await loadPose(c.talkFile) : null;
+    // --- rig service ---
+    let rig = null;
+    if (c.rig && config.rigServiceUrl) {
+      try {
+        const r = await rigFrames(c.file, c.rig, Math.max(0.5, seconds - (c.start ?? 0)));
+        const s2 = h / r.charH;
+        const scaled = [];
+        for (const f of r.frames) {
+          const fw = Math.max(2, Math.round(f.w * s2));
+          const fh = Math.max(2, Math.round(f.h * s2));
+          let fi = sharp(f.data, { raw: { width: f.w, height: f.h, channels: 4 } }).resize(fw, fh, { fit: 'fill' });
+          if (c.flip) fi = fi.flop();
+          scaled.push({ data: await fi.raw().toBuffer(), w: fw, h: fh });
+        }
+        rig = { fps: r.fps, ground: r.groundY * s2, frames: scaled };
+      } catch (err) {
+        console.warn(`[rig] ${c.rig} failed, using the normal motion: ${err?.message || err}`);
+      }
+    }
+    // --- end rig service ---
     cast.push({
       ...c,
       data,
@@ -388,6 +437,7 @@ export async function renderScene({ backgroundFile, characters = [], seconds, ca
       steps,
       talkFrame,
       legCache: new Map(),
+      rig, // --- rig service ---
     });
   }
   const groundY = GROUND * CH;
@@ -434,6 +484,12 @@ export async function renderScene({ backgroundFile, characters = [], seconds, ca
         const fade = clamp(1 - ps.lift / (0.6 * c.h), 0.25, 1);
         const sh = c.shadow;
         blend(canvas, sh.data, sh.width, sh.height, Math.round(ps.x + par - sh.width / 2), Math.round(groundY - sh.height / 2), fade);
+        // --- rig service ---: skeleton-animated frame, feet on the ground line
+        if (c.rig) {
+          const fr = c.rig.frames[Math.floor(lt * c.rig.fps) % c.rig.frames.length];
+          blend(canvas, fr.data, fr.w, fr.h, Math.round(ps.x + par - fr.w / 2), Math.round(groundY - ps.lift - c.rig.ground));
+          continue;
+        }
         // transformed character card
         // which drawing: a walking step, the talking frame, swinging legs, or the base drawing
         let src = { data: c.data, w: c.w, h: c.h };

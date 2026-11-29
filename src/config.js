@@ -136,6 +136,8 @@ export const config = {
   //  "inline" the picture itself (shrunk to PREVIEW_MAX_SIDE / PREVIEW_MAX_BYTES) as MCP image content,
   //           so vision models can look at it — every picture then stays in the conversation's context.
   imagePreview: (process.env.IMAGE_PREVIEW || 'link').trim().toLowerCase(),
+  // --- rig service --- (optional skeleton animation, see deploy/RIG-SERVICE.md)
+  rigServiceUrl: (process.env.RIG_SERVICE_URL || '').trim().replace(/\/+$/, ''),
   previewMaxBytes: int('PREVIEW_MAX_BYTES', 200 * 1024),
   previewMaxSide: int('PREVIEW_MAX_SIDE', 1024),
 };
