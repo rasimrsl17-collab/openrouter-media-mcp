@@ -182,6 +182,12 @@ try {
   r = await client.callTool({ name: 'check_video_status', arguments: { job_id: jobId } });
   assert.ok(!r.isError && r.content.some((c) => c.type === 'resource'));
   ok('check_video_status: other users cannot read the job; owner gets the stored video');
+  r = await clientB.callTool({ name: 'generate_video', arguments: { prompt: 'p', wait: false } });
+  const quickJob = r.content[0].text.match(/job_id: ([^)\s]+)/)?.[1];
+  assert.ok(!r.isError && quickJob && /check_video_status/.test(r.content[0].text), JSON.stringify(r));
+  r = await clientB.callTool({ name: 'check_video_status', arguments: { job_id: quickJob } });
+  assert.ok(!r.isError && r.content.some((c) => c.type === 'resource'), JSON.stringify(r).slice(0, 400));
+  ok('generate_video wait:false returns the job at once; check_video_status collects it');
 
   // 9. speech
   r = await client.callTool({ name: 'generate_speech', arguments: { text: 'Salam dünya' } });

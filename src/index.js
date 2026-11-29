@@ -418,6 +418,10 @@ function buildServer(userId) {
           aspect_ratio: z.string().optional().describe('e.g. 16:9 or 9:16'),
           generate_audio: z.boolean().optional().describe('Generate sound, only for models that support it'),
           first_frame_image_url: z.string().url().optional().describe('Public https image to use as the first frame'),
+          wait: z
+            .boolean()
+            .optional()
+            .describe('Default true. false = start the job and return its job_id at once, so several scene clips render in parallel; then call check_video_status for each.'),
         },
       },
       async (args, extra) => {
@@ -516,6 +520,17 @@ function buildServer(userId) {
         addMediaSpend(userId, provisional);
         hold.release();
         rememberJob(jobId, { userId, model: m.model, charged: provisional });
+
+        if (args.wait === false) {
+          return {
+            content: [
+              text(
+                `Video job started (job_id: ${jobId}). Start the other clips you need now, then call check_video_status ` +
+                  `with each job_id to collect the finished videos.${AUTO}`,
+              ),
+            ],
+          };
+        }
 
         try {
           const job = await pollVideo(jobId, config.videoMaxWaitSeconds, extra?.signal);

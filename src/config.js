@@ -48,7 +48,7 @@ export const config = {
 
   // Per-user daily limits (UTC day). 0 disables the tool.
   limitImagesPerDay: int('LIMIT_IMAGES_PER_DAY', 20),
-  limitVideosPerDay: int('LIMIT_VIDEOS_PER_DAY', 2),
+  limitVideosPerDay: int('LIMIT_VIDEOS_PER_DAY', 20),
   limitTtsPerDay: int('LIMIT_TTS_PER_DAY', 30),
 
   // Cost caps.
