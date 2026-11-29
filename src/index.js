@@ -39,7 +39,6 @@ import {
 } from './storage.js';
 import { renderShort, renderClip, kindOf, listMusic, pickMusic, StudioError, run as runProc, acquire, release } from './studio.js';
 import * as animate from './animate.js';
-import * as sfx from './sfx.js';
 import * as clips from './clips.js';
 import { transcribeVoice } from './clips.js';
 import * as social from './social.js';
@@ -813,7 +812,6 @@ function buildServer(userId) {
           music: z.string().max(60).optional().describe('Background music track name or mood prefix (see description); omit for none'),
           music_url: z.string().url().optional().describe('Or: a /media/ mp3 link from generate_music to use as background music'),
           language: z.string().max(5).optional().describe('ISO code of the voiceover language (e.g. en, tr, es) for better word captions'),
-          clip_sound: z.boolean().optional().describe('Keep the sound of video scenes (animate_scene sound effects, video clip audio) under the voice (default true)'),
         },
       },
       async (args) => {
@@ -866,7 +864,7 @@ function buildServer(userId) {
         }
         let out;
         try {
-          out = await renderShort({ scenes, voiceFile, words, musicFile, motion: args.motion ?? true, title: args.title, clipSound: args.clip_sound ?? true });
+          out = await renderShort({ scenes, voiceFile, words, musicFile, motion: args.motion ?? true, title: args.title });
         } catch (err) {
           if (err instanceof StudioError) return fail(err.message);
           console.error('[assemble_short]', err);
@@ -1103,10 +1101,9 @@ function buildServer(userId) {
           'background are cut out and animated as cartoon cards over a background image, with a contact shadow and a moving ' +
           'camera. Make the background first with generate_image (aspect_ratio 9:16, the place only, NO characters, empty ' +
           'ground in the lower third). Make each character separately with generate_image: one character, full body, standing, ' +
-          'side or three-quarter view, centred with empty space around it, on a plain flat bright green (#00FF00) background ' +
-          '(white also works), no scenery, no shadow, no ground; green parts on the character are kept. Reuse the same character image in every scene. Returns an mp4 link to use as a scene in ' +
-          'assemble_short. Motions: ' + animate.MOTIONS.join(', ') + '. Sound effects are added automatically (footsteps, whoosh, ' +
-          'jump, fall, hits at impact_at, animal sounds via characters[].animal) and kept by assemble_short under the voice and music.',
+          'side or three-quarter view, on a plain flat bright green (#00FF00) background, no green on the character, no ' +
+          'shadow, no ground. Reuse the same character image in every scene. Returns an mp4 link to use as a scene in ' +
+          'assemble_short. Motions: ' + animate.MOTIONS.join(', ') + '.',
         inputSchema: {
           background_url: z.string().url().describe('/media/ link of the background image (9:16, no characters)'),
           seconds: z.number().min(1).max(10).describe('Scene length in seconds (match the voiceover words of this beat)'),
@@ -1125,14 +1122,10 @@ function buildServer(userId) {
                 height: z.number().min(0.15).max(0.85).optional().describe('Height as a fraction of the frame (default 0.42; far away ~0.25, close-up ~0.7)'),
                 start: z.number().min(0).max(9).optional().describe('Seconds before it appears (default 0)'),
                 flip: z.boolean().optional().describe('Mirror it, e.g. to face the direction it walks'),
-                animal: z.enum(sfx.ANIMALS).optional().describe('If this character is an animal: play its real sound (e.g. horse, dog, rooster)'),
-                animal_at: z.number().min(0).max(10).optional().describe('Seconds into the scene when the animal sound plays (default start + 0.3)'),
               }),
             )
             .max(3)
             .optional(),
-          sound: z.boolean().optional().describe('Automatic sound effects (default true): footsteps, whoosh, jump, fall thud, hits at impact_at, animal sounds'),
-          ground: z.enum(sfx.GROUNDS).optional().describe('Footstep sound: grass (outdoors, default) or wood (indoors, floors, decks)'),
         },
       },
       async (args, ctx) => {
@@ -1144,7 +1137,6 @@ function buildServer(userId) {
         }
         const characters = [];
         for (const c of args.characters ?? []) {
-          if (c.animal_at !== undefined) c.animal_at = Math.max(0, c.animal_at - (c.start ?? 0));
           const file = localMediaPath(c.image_url);
           if (!file || kindOf(file) !== 'image') return fail('Each character image_url must be an image link created by generate_image (…/media/…).');
           characters.push({ ...c, file });
@@ -1164,8 +1156,6 @@ function buildServer(userId) {
             camera: args.camera ?? 'push_in',
             impactAt: args.impact_at ?? [],
             outFile,
-            sound: args.sound ?? true,
-            ground: args.ground ?? 'grass',
           });
         } catch (err) {
           fs.rmSync(path.dirname(outFile), { recursive: true, force: true });

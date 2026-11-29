@@ -12,7 +12,6 @@ import os from 'node:os';
 import path from 'node:path';
 import sharp from 'sharp';
 import { W, H, StudioError } from './studio.js';
-import { sceneEvents, muxArgs } from './sfx.js';
 
 const FPS = 30;
 const PAD = 1.15; // the canvas is larger than the frame so the camera can move
@@ -53,45 +52,6 @@ export async function keyCharacter(file) {
     .raw()
     .toBuffer({ resolveWithObject: true });
   const { width, height } = info;
-  const n = width * height;
-  // 1. the background colour = median of the border pixels; it must be (mostly) one flat colour
-  const border = [];
-  for (let x = 0; x < width; x++) border.push(x, (height - 1) * width + x);
-  for (let y = 1; y < height - 1; y++) border.push(y * width, y * width + width - 1);
-  const med = (c) => {
-    const v = border.map((p) => data[p * 4 + c]).sort((a, b) => a - b);
-    return v[v.length >> 1];
-  };
-  const bg = [med(0), med(1), med(2)];
-  const dist = (p) => {
-    const i = p * 4;
-    const dr = data[i] - bg[0];
-    const dg = data[i + 1] - bg[1];
-    const db = data[i + 2] - bg[2];
-    return Math.sqrt(dr * dr + dg * dg + db * db);
-  };
-  const flat = border.filter((p) => dist(p) < 55).length / border.length;
-  if (flat < 0.6) {
-    throw new StudioError(
-      'A character image has no plain background. Generate each character alone, full body, with nothing else in the picture, on a plain flat bright green (#00FF00) background.',
-    );
-  }
-  const greenBg = bg[1] - Math.max(bg[0], bg[2]) > 40;
-  // 2. flood fill from the edges through background-coloured pixels (so a green tail or a white shirt stays)
-  const T = 70;
-  const state = new Uint8Array(n); // 1 = background
-  const stack = [];
-  for (const p of border) if (!state[p] && dist(p) < T) { state[p] = 1; stack.push(p); }
-  while (stack.length) {
-    const p = stack.pop();
-    const x = p % width;
-    const y = (p - x) / width;
-    const nb = [x > 0 ? p - 1 : -1, x < width - 1 ? p + 1 : -1, y > 0 ? p - width : -1, y < height - 1 ? p + width : -1];
-    for (const q of nb) if (q >= 0 && !state[q] && dist(q) < T) { state[q] = 1; stack.push(q); }
-  }
-  // enclosed holes (between arm and body) are removed only when they are almost exactly the green key colour
-  if (greenBg) for (let p = 0; p < n; p++) if (!state[p] && dist(p) < 30) state[p] = 1;
-  // 3. alpha, soft edge, green spill removal
   let keyed = 0;
   let minX = width;
   let minY = height;
@@ -99,20 +59,21 @@ export async function keyCharacter(file) {
   let maxY = -1;
   for (let y = 0; y < height; y++) {
     for (let x = 0; x < width; x++) {
-      const p = y * width + x;
-      const i = p * 4;
-      if (state[p]) {
-        data[i + 3] = 0;
-        keyed++;
-        continue;
+      const i = (y * width + x) * 4;
+      const r = data[i];
+      const g = data[i + 1];
+      const b = data[i + 2];
+      const d = g - Math.max(r, b);
+      let a = data[i + 3];
+      if (d > 10) {
+        // green: the stronger the green, the more transparent; remove green spill on edges
+        const k = clamp((d - 28) / 50, 0, 1);
+        a = Math.round(a * (1 - k));
+        data[i + 1] = Math.max(r, b);
+        if (k > 0.5) keyed++;
       }
-      const edge =
-        (x > 0 && state[p - 1]) || (x < width - 1 && state[p + 1]) || (y > 0 && state[p - width]) || (y < height - 1 && state[p + width]);
-      if (edge) {
-        data[i + 3] = Math.round(data[i + 3] * clamp((dist(p) - 40) / 70, 0.35, 1));
-        if (greenBg) data[i + 1] = Math.min(data[i + 1], Math.max(data[i], data[i + 2]) + 10);
-      }
-      if (data[i + 3] > 24) {
+      data[i + 3] = a;
+      if (a > 24) {
         if (x < minX) minX = x;
         if (x > maxX) maxX = x;
         if (y < minY) minY = y;
@@ -120,12 +81,12 @@ export async function keyCharacter(file) {
       }
     }
   }
-  if (keyed < n * 0.12) {
+  if (keyed < width * height * 0.12) {
     throw new StudioError(
-      'A character image has no plain background around the character. Generate each character alone, full body, small enough to leave space around it, on a plain flat bright green (#00FF00) background.',
+      'A character image has no flat green background. Generate each character alone, full body, on a plain bright green (#00FF00) background.',
     );
   }
-  if (maxX < minX || maxY < minY) throw new StudioError('A character image is empty after removing the background.');
+  if (maxX < minX || maxY < minY) throw new StudioError('A character image is empty after removing the green background.');
   const w = maxX - minX + 1;
   const h = maxY - minY + 1;
   const out = Buffer.alloc(w * h * 4);
@@ -300,8 +261,7 @@ function cameraView(camera, t, dur, shakes) {
  * Renders one animated scene to an mp4 (no audio).
  * characters: [{ file, motion, position, height, start, flip }]
  */
-export async function renderScene({ backgroundFile, characters = [], seconds, camera = 'push_in', impactAt = [], outFile, sound = true, ground = 'grass' }) {
-  const silentFile = outFile.replace(/\.mp4$/, '') + '.silent.mp4';
+export async function renderScene({ backgroundFile, characters = [], seconds, camera = 'push_in', impactAt = [], outFile }) {
   const bg = await sharp(backgroundFile)
     .resize(CW, CH, { fit: 'cover' })
     .removeAlpha()
@@ -336,7 +296,7 @@ export async function renderScene({ backgroundFile, characters = [], seconds, ca
       '-hide_banner', '-loglevel', 'error', '-y',
       '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-s', `${W}x${H}`, '-r', String(FPS), '-i', 'pipe:0',
       '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '21', '-pix_fmt', 'yuv420p', '-movflags', '+faststart',
-      silentFile,
+      outFile,
     ],
     { stdio: ['pipe', 'ignore', 'pipe'] },
   );
@@ -397,27 +357,8 @@ export async function renderScene({ backgroundFile, characters = [], seconds, ca
   } catch (err) {
     ff.stdin.destroy();
     ff.kill('SIGKILL');
-    fs.rmSync(silentFile, { force: true });
     throw err;
   }
-  // sound effects (always an audio track, silent when there is nothing to hear)
-  const events = sound ? sceneEvents({ characters, seconds, impactAt, ground }) : [];
-  try {
-    await runFfmpeg(muxArgs({ videoFile: silentFile, events, seconds, outFile }));
-  } finally {
-    fs.rmSync(silentFile, { force: true });
-  }
-  return { sounds: events.length };
-}
-
-function runFfmpeg(args) {
-  return new Promise((resolve, reject) => {
-    const p = spawn('ffmpeg', args, { stdio: ['ignore', 'ignore', 'pipe'] });
-    let err = '';
-    p.stderr.on('data', (d) => (err = (err + d).slice(-2000)));
-    p.on('error', (e) => reject(new StudioError(`ffmpeg could not start: ${e.message}`)));
-    p.on('close', (code) => (code === 0 ? resolve() : reject(new StudioError(`Adding sound failed (exit ${code}): ${err}`))));
-  });
 }
 
 export function tmpVideo() {
