@@ -112,6 +112,7 @@ export const config = {
   maxLongMinutes: int('MAX_LONG_MINUTES', 20),
   longWaitSeconds: int('LONG_WAIT_SECONDS', 240), // how long one tool call waits for a render
   longFps: int('LONG_FPS', 25),
+  limitAnimationsPerDay: int('LIMIT_ANIMATIONS_PER_DAY', 150), // animate_scene (CPU only)
   limitThumbnailsPerDay: int('LIMIT_THUMBNAILS_PER_DAY', 30), // 0 disables make_thumbnail
 
   // ---- Creator Studio: publishing through Post for Me (empty key = social tools disabled) ----

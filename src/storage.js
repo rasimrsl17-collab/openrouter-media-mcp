@@ -106,6 +106,7 @@ const LIMITS = {
   thumb: () => config.limitThumbnailsPerDay,
   music: () => config.limitMusicPerDay,
   import: () => config.limitImportsPerDay,
+  anim: () => config.limitAnimationsPerDay,
 };
 
 /** Path of a file this server saved, from its public /media URL; null for anything else. */

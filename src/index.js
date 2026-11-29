@@ -35,8 +35,10 @@ import {
   logUsage,
   addMediaSpend,
   localMediaPath,
+  saveMediaFile,
 } from './storage.js';
-import { renderShort, renderClip, kindOf, listMusic, pickMusic, StudioError, run as runProc } from './studio.js';
+import { renderShort, renderClip, kindOf, listMusic, pickMusic, StudioError, run as runProc, acquire, release } from './studio.js';
+import * as animate from './animate.js';
 import * as clips from './clips.js';
 import { transcribeVoice } from './clips.js';
 import * as social from './social.js';
@@ -1082,6 +1084,97 @@ function buildServer(userId) {
           content: [
             text('Thumbnail ready (1280x720).' + imageShowText(shown.marker) + (saved.url ? ` Download link: ${saved.url}` : '')),
             shown.item,
+          ],
+        };
+      },
+    );
+  }
+
+  // ----- Creator Studio: cutout animation (no video model) -----
+  if (config.limitAnimationsPerDay > 0) {
+    server.registerTool(
+      'animate_scene',
+      {
+        title: 'Animate a scene (cutout animation)',
+        description:
+          'Make a moving 9:16 scene WITHOUT a video model (free, about 10-25 s to render): characters drawn on a flat green ' +
+          'background are cut out and animated as cartoon cards over a background image, with a contact shadow and a moving ' +
+          'camera. Make the background first with generate_image (aspect_ratio 9:16, the place only, NO characters, empty ' +
+          'ground in the lower third). Make each character separately with generate_image: one character, full body, standing, ' +
+          'side or three-quarter view, on a plain flat bright green (#00FF00) background, no green on the character, no ' +
+          'shadow, no ground. Reuse the same character image in every scene. Returns an mp4 link to use as a scene in ' +
+          'assemble_short. Motions: ' + animate.MOTIONS.join(', ') + '.',
+        inputSchema: {
+          background_url: z.string().url().describe('/media/ link of the background image (9:16, no characters)'),
+          seconds: z.number().min(1).max(10).describe('Scene length in seconds (match the voiceover words of this beat)'),
+          camera: z.enum(animate.CAMERAS).optional().describe('Camera move (default push_in)'),
+          impact_at: z
+            .array(z.number().min(0).max(10))
+            .max(4)
+            .optional()
+            .describe('Seconds where a hit / crash happens: the camera shakes'),
+          characters: z
+            .array(
+              z.object({
+                image_url: z.string().url().describe('/media/ link of the character on a green background'),
+                motion: z.enum(animate.MOTIONS).describe('What the character does'),
+                position: z.enum(['left', 'center', 'right']).optional().describe('Where it stands / arrives (default center)'),
+                height: z.number().min(0.15).max(0.85).optional().describe('Height as a fraction of the frame (default 0.42; far away ~0.25, close-up ~0.7)'),
+                start: z.number().min(0).max(9).optional().describe('Seconds before it appears (default 0)'),
+                flip: z.boolean().optional().describe('Mirror it, e.g. to face the direction it walks'),
+              }),
+            )
+            .max(3)
+            .optional(),
+        },
+      },
+      async (args, ctx) => {
+        const q = checkQuota(userId, 'anim', 1);
+        if (!q.ok) return quotaError('animated scene', q);
+        const backgroundFile = localMediaPath(args.background_url);
+        if (!backgroundFile || kindOf(backgroundFile) !== 'image') {
+          return fail('background_url must be an image link created by generate_image (…/media/…).');
+        }
+        const characters = [];
+        for (const c of args.characters ?? []) {
+          const file = localMediaPath(c.image_url);
+          if (!file || kindOf(file) !== 'image') return fail('Each character image_url must be an image link created by generate_image (…/media/…).');
+          characters.push({ ...c, file });
+        }
+        const outFile = animate.tmpVideo();
+        try {
+          await acquire();
+        } catch (err) {
+          return fail(err.message);
+        }
+        try {
+          if (ctx?.signal?.aborted) return fail('Stopped by the user.');
+          await animate.renderScene({
+            backgroundFile,
+            characters,
+            seconds: args.seconds,
+            camera: args.camera ?? 'push_in',
+            impactAt: args.impact_at ?? [],
+            outFile,
+          });
+        } catch (err) {
+          fs.rmSync(path.dirname(outFile), { recursive: true, force: true });
+          if (err instanceof StudioError) return fail(err.message);
+          console.error('[animate_scene]', err);
+          return fail(`Could not animate the scene: ${err?.message || err}`);
+        } finally {
+          release();
+        }
+        const saved = saveMediaFile(outFile, 'mp4');
+        fs.rmSync(path.dirname(outFile), { recursive: true, force: true });
+        if (!saved.url) return fail('PUBLIC_BASE_URL is not configured, so the video cannot be used.');
+        consumeQuota(userId, 'anim', 1);
+        logUsage({ kind: 'animate', userId, seconds: args.seconds, characters: characters.length });
+        return {
+          content: [
+            text(
+              `Animated scene ready (${args.seconds}s, 1080x1920, no sound). Use this exact link as this scene in assemble_short: ${saved.url}`,
+            ),
           ],
         };
       },

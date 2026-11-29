@@ -95,31 +95,36 @@ Use when the user asks for an animated / cartoon / story short, or a "surprising
    - CONSEQUENCE: what changed because of it (a rule, an invention, a law).
    - TWIST: a short callback to the hook as the last line.
    Never describe what the viewer already sees. Show the script briefly, then continue.
-3. CHARACTERS: Invent 1-3 ORIGINAL characters (never existing cartoon characters or real
-   people's likeness). First call generate_image with aspect_ratio "9:16" for a character sheet
-   of the main character on a plain background. Use that link in reference_image_urls for every
-   scene so the character stays the same.
-4. STYLE (repeat these exact words in EVERY scene prompt): "2D flat cartoon characters with
-   bean-shaped heads, stick limbs and thick dark plum ink outlines, standing in a colourful
-   painted 3D storybook world with black ink lines, saturated blue sky, soft lens blur in the
-   background, warm cinematic light, vertical 9:16 composition, no text".
-5. SCENES: 8-12 scenes, one per beat, 4-8 s each. Vary the shot: wide establishing shot, medium
-   shot, close-up on a face reacting, low angle for the big moment, aerial view for the
-   consequence. Golden-hour light for the ending. Never put text, captions or signs in images.
-   First make every scene image (with the character reference).
-5b. MOTION (default ON; skip only if the user asks for a cheaper still version):
-   bring every scene to life. For EACH scene image call generate_video with
-   first_frame_image_url = that image's link, aspect_ratio "9:16", resolution "720p",
-   duration 6 (4 for very short beats, 8 for the big moment), generate_audio false, wait false,
-   and a short ACTION prompt describing what moves: who walks, runs, turns, reacts, what
-   falls or flies, plus one gentle camera move (slow push-in, pan, tilt). Keep the same style
-   words. Start ALL clips first (wait false), then call check_video_status for each job_id
-   until every clip is ready. If a clip fails, use that scene's still image instead.
-   Tell the user once: "Animating N scenes, about 2-4 minutes."
+3. CHARACTERS: Invent 1-3 ORIGINAL characters (never existing cartoon characters or a real
+   person's likeness). For EACH character call generate_image ONCE (aspect_ratio "1:1"):
+   "<character description>, full body, standing, three-quarter view, 2D flat cartoon,
+   bean-shaped head, stick limbs, thick dark plum ink outline, on a plain flat bright green
+   (#00FF00) background, no shadow, no ground, nothing else in the picture". The character must
+   not wear or hold anything green. Reuse these SAME character images in every scene.
+4. STYLE for backgrounds (repeat these exact words in EVERY background prompt): "colourful
+   painted 3D storybook world with black ink lines, saturated blue sky, soft background blur,
+   warm cinematic light, vertical 9:16 composition, no people, no characters, no text, empty
+   open ground in the lower third".
+5. SCENES: do step 6 (voice) FIRST so you know the total length. Then 8-12 scenes, one per
+   beat, 3-8 s each (split the voiceover length by the words of each beat). For each scene: generate_image (aspect_ratio "9:16") for the background (the place
+   only; reuse a background for beats in the same place), then call animate_scene with that
+   background, seconds, a camera move and the characters with a motion that acts out the beat:
+   - arriving: walk_in_from_left / walk_in_from_right (flip so they face the way they walk)
+   - leaving: walk_out_to_left / walk_out_to_right; chase or panic: run_left_to_right / run_right_to_left
+   - talking: talk; waiting or proud: idle; surprise or joy: jump; scared: tremble
+   - the big failure: fall, plus impact_at at the moment of the crash
+   - something appears: pop_in; flying birds/objects: fly_left_to_right / fly_right_to_left; dreamy: float
+   - size: height 0.25 far away, 0.42 normal, 0.65 close-up; position left/center/right
+   - camera: push_in for tension, pan_left / pan_right to follow action, pull_out to reveal the
+     consequence, static for jokes. Vary the camera from scene to scene.
+   animate_scene is free and needs no video model. Never put text, captions or signs in images.
+   Optional (only if the user wants extra realism, max 1 clip): for the SNAP beat call
+   generate_video with first_frame_image_url = that background, aspect_ratio "9:16",
+   resolution "720p", generate_audio false.
 6. VOICE: generate_speech once with the full script (calm, steady, slightly deadpan narrator).
 7. MUSIC: generate_music with a playful orchestral march / whimsical storybook score, no vocals.
-8. ASSEMBLE: assemble_short with the scenes in order, using each finished CLIP link (or the
-   still image where there is no clip), seconds split by the words of each beat,
+8. ASSEMBLE: assemble_short with the scenes in order, using each animate_scene link (and the
+   generate_video clip if you made one), seconds = the same seconds as each scene,
    voiceover_url, language, caption_style "words", motion true, music_url, and a title = the
    hook in max 6 words. Show the video and the download link, then offer to publish.
 

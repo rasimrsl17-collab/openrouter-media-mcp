@@ -101,7 +101,7 @@ try {
   const client = await connect({ 'x-api-key': 'sekret', 'x-user-id': 'user-A' });
   const tools = (await client.listTools()).tools.map((t) => t.name).sort();
   assert.deepEqual(tools, [
-    'assemble_long', 'assemble_short', 'check_video_status', 'cut_clips', 'generate_image', 'generate_music', 'generate_speech', 'generate_video',
+    'animate_scene', 'assemble_long', 'assemble_short', 'check_video_status', 'cut_clips', 'generate_image', 'generate_music', 'generate_speech', 'generate_video',
     'get_long_video', 'get_video_transcript', 'import_media', 'list_media_models', 'make_thumbnail', 'social_cancel_post', 'social_connect_account',
     'social_list_accounts', 'social_list_scheduled', 'social_post_status', 'social_publish', 'transcribe_video',
   ]);
@@ -672,6 +672,47 @@ try {
   r = await anonC.callTool({ name: 'social_list_accounts', arguments: {} });
   assert.ok(r.isError && /signed-in user/.test(r.content[0].text));
   ok('social tools refuse requests without a user id');
+
+  {
+    // cutout animation: green-screen character over a background, no video model
+    const mdir = path.join(tmp, 'media');
+    const bgName = 'a'.repeat(32) + '.png';
+    const chName = 'b'.repeat(32) + '.png';
+    const plainName = 'c'.repeat(32) + '.png';
+    await sharp({ create: { width: 576, height: 1024, channels: 3, background: '#5a8fd8' } }).png().toFile(path.join(mdir, bgName));
+    const figure = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="400" height="400"><rect width="400" height="400" fill="#00ff00"/><ellipse cx="200" cy="120" rx="60" ry="70" fill="#ffe0c0" stroke="#222" stroke-width="8"/><rect x="160" y="190" width="80" height="170" fill="#c33" stroke="#222" stroke-width="8"/></svg>');
+    await sharp(figure).png().toFile(path.join(mdir, chName));
+    await sharp({ create: { width: 400, height: 400, channels: 3, background: '#996633' } }).png().toFile(path.join(mdir, plainName));
+    const base = `http://127.0.0.1:${MCP_PORT}/media/`;
+    const t0 = Date.now();
+    r = await client.callTool({
+      name: 'animate_scene',
+      arguments: {
+        background_url: base + bgName,
+        seconds: 2,
+        camera: 'pan_left',
+        impact_at: [1],
+        characters: [
+          { image_url: base + chName, motion: 'walk_in_from_left', position: 'left' },
+          { image_url: base + chName, motion: 'jump', position: 'right', flip: true, start: 0.5 },
+        ],
+      },
+    });
+    assert.ok(!r.isError, JSON.stringify(r));
+    const animUrl = r.content[0].text.match(/(http\S+\.mp4)/)[1];
+    const animFile = path.join(tmp, 'anim.mp4');
+    fs.writeFileSync(animFile, Buffer.from(await (await fetch(animUrl)).arrayBuffer()));
+    const dur = Number(execFileSync('ffprobe', ['-v', 'error', '-show_entries', 'format=duration', '-of', 'csv=p=0', animFile]).toString());
+    assert.ok(Math.abs(dur - 2) < 0.15, 'duration ' + dur);
+    r = await client.callTool({
+      name: 'animate_scene',
+      arguments: { background_url: base + bgName, seconds: 2, characters: [{ image_url: base + plainName, motion: 'idle' }] },
+    });
+    assert.ok(r.isError && /green/.test(r.content[0].text), JSON.stringify(r));
+    r = await client.callTool({ name: 'animate_scene', arguments: { background_url: 'https://evil.example/x.png', seconds: 2 } });
+    assert.ok(r.isError && /generate_image/.test(r.content[0].text));
+    ok(`animate_scene: green-screen characters animated over a background in ${Date.now() - t0} ms; non-green and foreign images refused`);
+  }
 
   {
     // Stop button: the tool must answer within ~1 s instead of waiting for the model
