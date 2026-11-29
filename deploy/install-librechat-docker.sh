@@ -248,14 +248,19 @@ for m in reversed(list(re.finditer(r"^([ \t]*)location / \{", text, re.M))):
         continue
     ind = m.group(1) + "    "
     lines = ["# " + MARK + ": side panel starts closed, users open it themselves"]
-    if not re.search(r"^\s*proxy_set_header\s", body, re.M):
-        # a proxy_set_header here would drop the server-level ones, so carry them over
-        lines += [h for h in server_headers(text, m.start()) if "accept-encoding" not in h.lower()]
-    lines += [
-        "proxy_set_header Accept-Encoding $velorafy_ae;",
-        "sub_filter '</head>' '<script>try{localStorage.setItem(\"unifiedSidebarExpanded\",\"false\")}catch(e){}</script></head>';",
-        "sub_filter_once on;",
-    ]
+    srv = server_headers(text, m.start())
+    own_headers = re.search(r"^\s*proxy_set_header\s", body, re.M)
+    has_ae = re.search(r"proxy_set_header\s+Accept-Encoding", body, re.I) or (
+        not own_headers and any("accept-encoding" in h.lower() for h in srv))
+    if not has_ae:
+        if not own_headers:
+            # a proxy_set_header here would drop the server-level ones, so carry them over
+            lines += srv
+        lines.append("proxy_set_header Accept-Encoding $velorafy_ae;")
+    lines.append("sub_filter '</head>' '<script>try{localStorage.setItem(\"unifiedSidebarExpanded\",\"false\")}catch(e){}</script></head>';")
+    # an existing sub_filter setup (e.g. branding) already has these; nginx refuses duplicates
+    if not re.search(r"^\s*sub_filter_once\s", body, re.M):
+        lines.append("sub_filter_once on;")
     ins = "\n" + "\n".join(ind + l for l in lines)
     text = text[:o + 1] + ins + text[o + 1:]
     changed += 1
