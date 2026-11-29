@@ -1016,7 +1016,7 @@ function buildServer(userId) {
           const file = localMediaPath(s.media_url);
           const kind = file && kindOf(file);
           if (!file || (kind !== 'image' && kind !== 'video')) {
-            return fail(`Scene ${i + 1}: use an image or video link created by this server's tools (…/media/…); got ${s.media_url}`);
+            return fail(`Scene ${i + 1}: no file found for ${s.media_url} (the link is mistyped or not from this server). Copy that scene's link again EXACTLY from the tool reply that created it (or create it again), then call assemble_short again. For story scenes use the links returned by animate_scenes.`);
           }
           if (kind === 'image' && (await animate.isGreenScreen(file))) {
             return fail(
@@ -1169,7 +1169,7 @@ function buildServer(userId) {
             const file = localMediaPath(u);
             const kind = file && kindOf(file);
             if (!file || (kind !== 'image' && kind !== 'video')) {
-              return fail(`Section ${i + 1}: use image or video links created by this server's tools (…/media/…); got ${u}`);
+              return fail(`Section ${i + 1}: no file found for ${u} (the link is mistyped or not from this server). Copy it again EXACTLY from the tool reply that created it, then call assemble_long again.`);
             }
             items.push({ file, kind });
           }

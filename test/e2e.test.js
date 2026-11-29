@@ -392,7 +392,7 @@ try {
   r = await sC.callTool({ name: 'assemble_short', arguments: { scenes: [{ media_url: sceneUrls[0], seconds: 2 }] } });
   assert.ok(!r.isError, 'works without voiceover (silent track)');
   r = await sC.callTool({ name: 'assemble_short', arguments: { scenes: [{ media_url: 'https://evil.example/x.png', seconds: 2 }] } });
-  assert.ok(r.isError && /created by this server/.test(r.content[0].text));
+  assert.ok(r.isError && /no file found/.test(r.content[0].text));
   r = await sC.callTool({ name: 'assemble_short', arguments: { scenes: [{ media_url: sceneUrls[0].replace(/[a-f0-9]{32}/, '../../etc/passwd'), seconds: 2 }] } });
   assert.ok(r.isError);
   r = await sC.callTool({ name: 'assemble_short', arguments: { scenes: [{ media_url: sceneUrls[0], seconds: 2 }], voiceover_url: sceneUrls[1] } });
@@ -453,7 +453,7 @@ try {
   r = await lC.callTool({ name: 'assemble_long', arguments: { sections: [{ voiceover_url: voiceUrl, media_urls: Array(5).fill(wideUrl) }] } });
   assert.ok(r.isError && /too many/.test(r.content[0].text), JSON.stringify(r));
   r = await lC.callTool({ name: 'assemble_long', arguments: { sections: [{ voiceover_url: voiceUrl, media_urls: ['https://evil.example/a.png'] }] } });
-  assert.ok(r.isError && /created by this server/.test(r.content[0].text));
+  assert.ok(r.isError && /no file found/.test(r.content[0].text));
   r = await lC.callTool({ name: 'assemble_long', arguments: { sections: Array(11).fill({ voiceover_url: voiceUrl, media_urls: [wideUrl] }) } });
   assert.ok(r.isError && /at most 1 min/.test(r.content[0].text), JSON.stringify(r));
   r = await lC.callTool({ name: 'assemble_long', arguments: { sections: [{ voiceover_url: wideUrl, media_urls: [wideUrl] }] } });
@@ -782,6 +782,8 @@ try {
     r = await client.callTool({ name: 'assemble_short', arguments: { scenes: [{ media_url: base + chName, seconds: 2 }] } });
     assert.ok(r.isError && /animate_scene/.test(r.content[0].text), 'green-screen image must be refused in assemble_short: ' + JSON.stringify(r));
     r = await client.callTool({ name: 'assemble_short', arguments: { scenes: [{ media_url: base + bgName.slice(0, 10) + '.png', seconds: 2 }] } });
+    assert.ok(!r.isError, 'shortened link must resolve: ' + JSON.stringify(r).slice(0, 300));
+    r = await client.callTool({ name: 'assemble_short', arguments: { scenes: [{ media_url: base + bgName.slice(0, 26) + 'beefee.png', seconds: 2 }] } });
     assert.ok(!r.isError, 'shortened link must resolve: ' + JSON.stringify(r).slice(0, 300));
     ok(`animate_scene: 6 parallel scenes queued in ${queuedIn} ms and assembled into one short (${Date.now() - t0} ms total); non-green and foreign images refused; raw green-screen images refused in assemble_short`);
   }

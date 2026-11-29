@@ -110,6 +110,17 @@ const LIMITS = {
   stock: () => config.limitStockPerDay,
 };
 
+/** The single saved file whose name starts with prefix (and has ext, if given); null otherwise. */
+function uniqueByPrefix(prefix, ext) {
+  let hits;
+  try {
+    hits = fs.readdirSync(config.mediaDir).filter((f) => f.startsWith(prefix) && (!ext || f.endsWith(ext)) && /^[a-f0-9]{32}\./.test(f));
+  } catch {
+    return null;
+  }
+  return hits.length === 1 ? path.join(config.mediaDir, hits[0]) : null;
+}
+
 /** Path of a file this server saved, from its public /media URL; null for anything else. */
 export function localMediaPath(url) {
   if (!config.publicBaseUrl || typeof url !== 'string') return null;
@@ -118,7 +129,9 @@ export function localMediaPath(url) {
   const name = url.slice(prefix.length).split(/[?#]/)[0];
   if (/^[a-f0-9]{32}\.[a-z0-9]{2,4}$/.test(name)) {
     const p = path.join(config.mediaDir, name);
-    return fs.existsSync(p) ? p : null;
+    if (fs.existsSync(p)) return p;
+    // a model copied the link with a few wrong characters at the end: match on the first 12
+    return uniqueByPrefix(name.slice(0, 12), path.extname(name));
   }
   // Models sometimes shorten a link (".../media/23cbd9d9f9" without the rest or the extension).
   // Accept it when it matches exactly one saved file.
