@@ -137,6 +137,9 @@ export const config = {
   //           so vision models can look at it — every picture then stays in the conversation's context.
   imagePreview: (process.env.IMAGE_PREVIEW || 'link').trim().toLowerCase(),
   // --- rig service --- (optional skeleton animation, see deploy/RIG-SERVICE.md)
+  // Revideo render service (render-service/): animated scenes as real puppets; empty = built-in renderer
+  revideoUrl: (process.env.REVIDEO_URL || '').trim().replace(/\/+$/, ''),
+  revideoToken: (process.env.REVIDEO_TOKEN || '').trim(),
   rigServiceUrl: (process.env.RIG_SERVICE_URL || '').trim().replace(/\/+$/, ''),
   previewMaxBytes: int('PREVIEW_MAX_BYTES', 200 * 1024),
   previewMaxSide: int('PREVIEW_MAX_SIDE', 1024),

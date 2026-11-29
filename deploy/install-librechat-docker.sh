@@ -65,9 +65,25 @@ docker build -t "$NAME" "$MCP_DIR"
 step "2/5 Konteyner LibreChat şəbəkəsində işə salınır"
 NET="$(docker inspect "$API_CONTAINER" --format '{{range $k, $v := .NetworkSettings.Networks}}{{$k}} {{end}}' | awk '{print $1}')"
 echo "Şəbəkə: $NET"
+
+# Revideo animation service (animated cartoon scenes). SKIP_REVIDEO=1 turns it off.
+REVIDEO_ENV=()
+if [[ "${SKIP_REVIDEO:-0}" != "1" && -d "$MCP_DIR/render-service" ]]; then
+  echo "Revideo animasiya xidməti qurulur (ilk dəfə bir neçə dəqiqə çəkə bilər)..."
+  if docker build -t velorafy-revideo "$MCP_DIR/render-service" >/dev/null; then
+    docker rm -f revideo-render >/dev/null 2>&1 || true
+    docker run -d --name revideo-render --network "$NET" --memory 1800m --shm-size 512m \
+      --restart unless-stopped velorafy-revideo >/dev/null
+    REVIDEO_ENV=(-e REVIDEO_URL=http://revideo-render:3500)
+    echo "Revideo xidməti işə salındı"
+  else
+    red "Revideo xidməti qurula bilmədi — animasiya köhnə üsulla işləyəcək"
+  fi
+fi
+
 docker rm -f "$NAME" >/dev/null 2>&1 || true
 docker run -d --name "$NAME" --network "$NET" \
-  --env-file "$MCP_DIR/.env" \
+  --env-file "$MCP_DIR/.env" "${REVIDEO_ENV[@]}" \
   -v openrouter-media-data:/data \
   --restart unless-stopped \
   "$NAME" >/dev/null

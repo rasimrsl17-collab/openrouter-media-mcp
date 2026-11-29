@@ -374,11 +374,171 @@ function cameraView(camera, t, dur, shakes) {
   return { left, top, width: Math.round(vw), height: Math.round(vh) };
 }
 
+
+// ---------- Revideo render service --------------------------------------------------
+// The puppet is cut into head, torso and two legs here (with soft edges so the joints do not show);
+// the service animates the parts (legs rotate from the hip, the head follows late) with Revideo.
+
+/** Fades the alpha of rows [y0, y1) linearly from a0 to a1. */
+function featherRows(buf, w, y0, y1, a0, a1) {
+  for (let y = Math.max(0, y0); y < y1; y++) {
+    const k = a0 + ((a1 - a0) * (y - y0)) / Math.max(1, y1 - y0);
+    for (let x = 0; x < w; x++) {
+      const i = (y * w + x) * 4 + 3;
+      buf[i] = Math.round(buf[i] * k);
+    }
+  }
+}
+
+async function partPng(data, w, h, left, top, pw, ph, feather = [], keep = null) {
+  const buf = Buffer.alloc(pw * ph * 4);
+  for (let y = 0; y < ph; y++) data.copy(buf, y * pw * 4, ((top + y) * w + left) * 4, ((top + y) * w + left + pw) * 4);
+  for (const [y0, y1, a0, a1] of feather) featherRows(buf, pw, y0, y1, a0, a1);
+  // keep(x, y) in source coordinates: 0..1 opacity factor
+  if (keep) {
+    for (let y = 0; y < ph; y++) {
+      for (let x = 0; x < pw; x++) {
+        const k = keep(left + x, top + y);
+        if (k < 1) buf[(y * pw + x) * 4 + 3] = Math.round(buf[(y * pw + x) * 4 + 3] * k);
+      }
+    }
+  }
+  return sharp(buf, { raw: { width: pw, height: ph, channels: 4 } }).png().toBuffer();
+}
+
+/** Scaled RGBA of a keyed drawing at height h (optionally mirrored). */
+async function scaledCharacter(file, h, flip, width) {
+  const k = await keyCharacter(file);
+  const w = width ?? Math.max(2, Math.round(k.width * (h / k.height)));
+  let img = sharp(k.data, { raw: { width: k.width, height: k.height, channels: 4 } }).resize(w, h, { fit: 'fill' });
+  if (flip) img = img.flop();
+  return { data: await img.raw().toBuffer(), w, h };
+}
+
+async function renderWithRevideo({ backgroundFile, characters, seconds, camera, impactAt, outFile, mouthOpen }) {
+  const files = {};
+  const put = (name, buf) => {
+    files[name] = buf.toString('base64');
+    return name;
+  };
+  put('bg.png', await sharp(backgroundFile).resize(CW, CH, { fit: 'cover' }).removeAlpha().png().toBuffer());
+  const frames = Math.round(seconds * FPS) + 2;
+  const chars = [];
+  for (const [n, c] of characters.entries()) {
+    const h = Math.round(clamp(c.height ?? 0.42, 0.15, 0.85) * H * PAD);
+    const base = await scaledCharacter(c.file, h, c.flip);
+    const { data, w } = base;
+    const hip = Math.round(h * 0.56);
+    const headBottom = Math.round(h * 0.34);
+    const torsoTop = Math.round(h * 0.26);
+    const torsoBottom = Math.round(h * 0.62);
+    // find the legs from the pixels (lower legs: rows 78-96 % of the height) and the gap between them
+    const cols = new Array(w).fill(0);
+    for (let y = Math.round(h * 0.78); y < Math.round(h * 0.96); y++) {
+      for (let x = 0; x < w; x++) if (data[(y * w + x) * 4 + 3] > 128) cols[x]++;
+    }
+    let legMin = cols.findIndex((v) => v > 0);
+    let legMax = w - 1 - [...cols].reverse().findIndex((v) => v > 0);
+    if (legMin < 0) {
+      legMin = 0;
+      legMax = w - 1;
+    }
+    let half = Math.round((legMin + legMax) / 2);
+    let best = Infinity;
+    for (let x = Math.round(legMin + (legMax - legMin) * 0.3); x <= Math.round(legMax - (legMax - legMin) * 0.3); x++) {
+      const v = cols[x] + Math.abs(x - (legMin + legMax) / 2) * 0.01; // prefer the middle on ties
+      if (v < best) {
+        best = v;
+        half = x;
+      }
+    }
+    half = clamp(half, 1, w - 1);
+    const legTop = Math.round(h * 0.53); // legs reach a little above the hip (hidden by the torso); they pivot at the hip
+    const legH = h - legTop;
+    // hands hang beside the hips: the outer columns down to armBottom belong to the torso, the
+    // middle columns to the legs (with a soft edge between them)
+    const armBottom = Math.round(h * 0.72);
+    const inner0 = legMin;
+    const inner1 = legMax;
+    // a hard edge: every pixel belongs to exactly one part (half-transparent copies show as ghosts)
+    const soft = 1;
+    const middle = (x) => clamp(Math.min(x - inner0, inner1 - x) / soft + 0.5, 0, 1); // 1 inside, 0 outside
+    const tBottom = armBottom;
+    const tH = tBottom - torsoTop;
+    const parts = {
+      head: put(`c${n}head.png`, await partPng(data, w, h, 0, 0, w, headBottom, [[headBottom - Math.round(h * 0.05), headBottom, 1, 0]])),
+      torso: put(
+        `c${n}torso.png`,
+        await partPng(data, w, h, 0, torsoTop, w, tH, [[0, Math.round(h * 0.03), 0, 1]], (x, y) => {
+          if (y < torsoBottom - h * 0.025) return 1;
+          if (y < torsoBottom) return Math.max(1 - middle(x), (torsoBottom - y) / (h * 0.025)); // soft waist
+          return 1 - middle(x); // below the waist only the hands at the sides
+        }),
+      ),
+      legL: put(`c${n}legl.png`, await partPng(data, w, h, 0, legTop, half, legH, [], (x, y) => (y < armBottom ? middle(x) : 1))),
+      legR: put(`c${n}legr.png`, await partPng(data, w, h, half, legTop, w - half, legH, [], (x, y) => (y < armBottom ? middle(x) : 1))),
+    };
+    if (c.talkFile) {
+      const t = await scaledCharacter(c.talkFile, h, c.flip, w);
+      parts.talkHead = put(`c${n}talk.png`, await partPng(t.data, w, h, 0, 0, w, headBottom, [[headBottom - Math.round(h * 0.05), headBottom, 1, 0]]));
+    }
+    const steps = [];
+    for (const [i, f] of (c.stepFiles ?? []).entries()) {
+      const s = await scaledCharacter(f, h, c.flip);
+      steps.push({
+        file: put(`c${n}step${i}.png`, await sharp(s.data, { raw: { width: s.w, height: s.h, channels: 4 } }).png().toBuffer()),
+        w: s.w,
+      });
+    }
+    let mouth;
+    if (mouthOpen) {
+      mouth = '';
+      for (let f = 0; f < frames; f++) mouth += mouthOpen(f / FPS) ? '1' : '0';
+    }
+    chars.push({
+      motion: c.motion ?? 'idle',
+      start: c.start ?? 0,
+      x: (typeof c.position === 'number' ? clamp(c.position, 0, 1) : (POSITIONS[c.position] ?? 0.5)) * CW,
+      w,
+      h,
+      hip,
+      legTop,
+      legLW: half,
+      legRW: w - half,
+      legLX: half / 2 - w / 2,
+      legRX: half + (w - half) / 2 - w / 2,
+      headBottom,
+      torsoTop,
+      torsoBottom: tBottom,
+      parts,
+      steps,
+      mouth,
+    });
+  }
+  const spec = { seconds, camera, impactAt, bg: 'bg.png', chars };
+  const res = await fetch(`${config.revideoUrl}/render`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', ...(config.revideoToken ? { 'x-render-token': config.revideoToken } : {}) },
+    body: JSON.stringify({ spec, files }),
+    signal: AbortSignal.timeout(15 * 60_000),
+  });
+  if (!res.ok) throw new Error(`render service HTTP ${res.status}: ${(await res.text()).slice(0, 300)}`);
+  fs.writeFileSync(outFile, Buffer.from(await res.arrayBuffer()));
+}
+
 /**
  * Renders one animated scene to an mp4 (no audio).
  * characters: [{ file, motion, position, height, start, flip }]
  */
 export async function renderScene({ backgroundFile, characters = [], seconds, camera = 'push_in', impactAt = [], outFile, mouthOpen = null }) {
+  if (config.revideoUrl && !characters.some((c) => c.rig && config.rigServiceUrl)) {
+    try {
+      await renderWithRevideo({ backgroundFile, characters, seconds, camera, impactAt, outFile, mouthOpen });
+      return;
+    } catch (err) {
+      console.warn(`[revideo] render failed, using the built-in renderer: ${err?.message || err}`);
+    }
+  }
   const bg = await sharp(backgroundFile)
     .resize(CW, CH, { fit: 'cover' })
     .removeAlpha()
