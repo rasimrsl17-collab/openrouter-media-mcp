@@ -704,8 +704,8 @@ try {
             camera: i % 2 ? 'pan_left' : 'push_in',
             impact_at: [1],
             characters: [
-              { image_url: base + chName, motion: 'walk_in_from_left', position: 'left' },
-              { image_url: base + chName, motion: 'jump', position: 'right', flip: true, start: 0.5 },
+              { image_url: base + chName, motion: i % 2 ? 'walk_in_from_left' : 'run_left_to_right', position: 'left', ...(i === 0 ? { step_image_urls: [base + chName, base + chName] } : {}) },
+              { image_url: base + chName, motion: i % 3 ? 'jump' : 'talk', position: 'right', flip: true, start: 0.5, ...(i === 0 ? { talk_image_url: base + chName } : {}) },
             ],
           },
         }),

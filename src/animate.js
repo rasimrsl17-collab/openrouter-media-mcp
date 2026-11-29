@@ -129,17 +129,21 @@ function pose(motion, t, dur, baseX, h) {
   let sy = 1;
   let scale = 1;
   let visible = t >= 0;
+  let gait = 0; // steps per second while the legs move (0 = standing)
+  let talking = false;
   const breathe = () => {
     sy *= 1 + 0.012 * Math.sin((2 * Math.PI * t) / 2.2);
     angle += 1.2 * Math.sin((2 * Math.PI * t) / 3.1);
   };
   const stride = (freq, bob, tilt) => {
+    gait = freq;
     lift += Math.abs(Math.sin(Math.PI * freq * t)) * bob * h;
     angle += tilt * Math.sin(Math.PI * freq * t);
   };
   const off = 0.62 * CW;
   switch (motion) {
     case 'talk':
+      talking = true;
       breathe();
       lift += Math.abs(Math.sin(2 * Math.PI * 2.4 * t)) * 0.012 * h;
       angle += 1.5 * Math.sin(2 * Math.PI * 1.2 * t);
@@ -219,7 +223,44 @@ function pose(motion, t, dur, baseX, h) {
     default: // idle
       breathe();
   }
-  return { x, lift, angle, sx: sx * scale, sy: sy * scale, visible };
+  // leg phase -1..1: one leg forward, then the other
+  const legs = gait ? Math.sin(Math.PI * gait * t) : 0;
+  return { x, lift, angle, sx: sx * scale, sy: sy * scale, visible, gait, legs, talking };
+}
+
+/**
+ * Paper-puppet legs: the lower part of the card is split in a left and a right half that swing
+ * from the hip in opposite directions (amount = horizontal shift per pixel below the hip).
+ */
+function swingLegs(data, w, h, amount) {
+  const hip = Math.round(h * 0.58);
+  const pad = Math.ceil(Math.abs(amount) * (h - hip)) + 1;
+  const ow = w + 2 * pad;
+  const out = Buffer.alloc(ow * h * 4);
+  const put = (x, y, si) => {
+    if (x < 0 || x >= ow) return;
+    const di = (y * ow + x) * 4;
+    const a = data[si + 3];
+    if (a === 0) return;
+    if (a === 255 || out[di + 3] === 0) data.copy(out, di, si, si + 4);
+    else {
+      const k = a / 255;
+      for (let c = 0; c < 3; c++) out[di + c] = out[di + c] + (data[si + c] - out[di + c]) * k;
+      out[di + 3] = Math.max(out[di + 3], a);
+    }
+  };
+  for (let y = 0; y < hip; y++) data.copy(out, (y * ow + pad) * 4, y * w * 4, (y + 1) * w * 4);
+  const mid = w >> 1;
+  // back leg first, front leg on top
+  for (const half of amount >= 0 ? [1, 0] : [0, 1]) {
+    for (let y = hip; y < h; y++) {
+      const d = Math.round(amount * (y - hip)) * (half === 0 ? 1 : -1);
+      const x0 = half === 0 ? 0 : mid;
+      const x1 = half === 0 ? mid : w;
+      for (let x = x0; x < x1; x++) put(x + pad + d, y, (y * w + x) * 4);
+    }
+  }
+  return { data: out, width: ow, height: h };
 }
 
 /** Alpha-blends an RGBA image into the RGB canvas at (left, top), clipped to the canvas. */
@@ -304,6 +345,17 @@ export async function renderScene({ backgroundFile, characters = [], seconds, ca
     let img = sharp(k.data, { raw: { width: k.width, height: k.height, channels: 4 } }).resize(w, h);
     if (c.flip) img = img.flop();
     const data = await img.raw().toBuffer();
+    // extra drawings of the same character: walking steps and an open-mouth talking frame
+    const loadPose = async (file) => {
+      const pk = await keyCharacter(file);
+      const pw = Math.max(2, Math.round(pk.width * (h / pk.height)));
+      let pi = sharp(pk.data, { raw: { width: pk.width, height: pk.height, channels: 4 } }).resize(pw, h);
+      if (c.flip) pi = pi.flop();
+      return { data: await pi.raw().toBuffer(), w: pw, h };
+    };
+    const steps = [];
+    for (const f of c.stepFiles ?? []) steps.push(await loadPose(f));
+    const talkFrame = c.talkFile ? await loadPose(c.talkFile) : null;
     cast.push({
       ...c,
       data,
@@ -312,6 +364,9 @@ export async function renderScene({ backgroundFile, characters = [], seconds, ca
       baseX: (typeof c.position === 'number' ? clamp(c.position, 0, 1) : (POSITIONS[c.position] ?? 0.5)) * CW,
       shadow: await shadowImage(w * 0.85),
       cache: new Map(),
+      steps,
+      talkFrame,
+      legCache: new Map(),
     });
   }
   const groundY = GROUND * CH;
@@ -356,15 +411,39 @@ export async function renderScene({ backgroundFile, characters = [], seconds, ca
         const sh = c.shadow;
         blend(canvas, sh.data, sh.width, sh.height, Math.round(ps.x - sh.width / 2), Math.round(groundY - sh.height / 2), fade);
         // transformed character card
-        const w = Math.max(2, Math.round(c.w * ps.sx));
-        const h = Math.max(2, Math.round(c.h * ps.sy));
+        // which drawing: a walking step, the talking frame, swinging legs, or the base drawing
+        let src = { data: c.data, w: c.w, h: c.h };
+        let variant = 'base';
+        if (ps.gait && c.steps.length) {
+          const i = Math.floor(lt * ps.gait * 2) % (c.steps.length + 1);
+          if (i > 0) {
+            src = c.steps[i - 1];
+            variant = 'step' + i;
+          }
+        } else if (ps.gait) {
+          const amt = Math.round(ps.legs * 6) / 6; // 13 leg positions, cached
+          if (amt !== 0) {
+            variant = 'legs' + amt;
+            src = c.legCache.get(variant);
+            if (!src) {
+              const r = swingLegs(c.data, c.w, c.h, amt * 0.32);
+              src = { data: r.data, w: r.width, h: r.height };
+              c.legCache.set(variant, src);
+            }
+          }
+        } else if (ps.talking && c.talkFrame && Math.floor(lt * 7) % 2 === 1) {
+          src = c.talkFrame;
+          variant = 'talk';
+        }
+        const w = Math.max(2, Math.round(src.w * ps.sx));
+        const h = Math.max(2, Math.round(src.h * ps.sy));
         // walk/idle cycles repeat the same few poses: transform each pose once and reuse it
         const angle = Math.round(ps.angle * 4) / 4;
-        const key = `${w}x${h}@${angle}`;
+        const key = `${variant}:${w}x${h}@${angle}`;
         let card = c.cache.get(key);
         if (!card) {
-          let img = sharp(c.data, { raw: { width: c.w, height: c.h, channels: 4 } });
-          if (w !== c.w || h !== c.h) img = img.resize(w, h, { fit: 'fill' });
+          let img = sharp(src.data, { raw: { width: src.w, height: src.h, channels: 4 } });
+          if (w !== src.w || h !== src.h) img = img.resize(w, h, { fit: 'fill' });
           if (Math.abs(angle) > 0.05) img = img.rotate(angle, { background: { r: 0, g: 0, b: 0, alpha: 0 } });
           const r = await img.ensureAlpha().raw().toBuffer({ resolveWithObject: true });
           card = { data: r.data, info: r.info };

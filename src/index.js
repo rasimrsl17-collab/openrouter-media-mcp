@@ -1229,6 +1229,16 @@ function buildServer(userId) {
                 height: z.number().min(0.15).max(0.85).optional().describe('Height as a fraction of the frame (default 0.42; far away ~0.25, close-up ~0.7)'),
                 start: z.number().min(0).max(9).optional().describe('Seconds before it appears (default 0)'),
                 flip: z.boolean().optional().describe('Mirror it, e.g. to face the direction it walks'),
+                step_image_urls: z
+                  .array(z.string().url())
+                  .max(3)
+                  .optional()
+                  .describe('Optional: 2 extra drawings of the SAME character mid-step (left leg forward, right leg forward), same green background. Walking/running then flips between them like a real cartoon. Without them the legs still swing.'),
+                talk_image_url: z
+                  .string()
+                  .url()
+                  .optional()
+                  .describe('Optional: the SAME character with the mouth open; with motion "talk" the mouth then opens and closes.'),
               }),
             )
             .max(3)
@@ -1246,12 +1256,23 @@ function buildServer(userId) {
         for (const c of args.characters ?? []) {
           const file = localMediaPath(c.image_url);
           if (!file || kindOf(file) !== 'image') return fail('Each character image_url must be an image link created by generate_image (…/media/…).');
-          characters.push({ ...c, file });
+          const stepFiles = [];
+          for (const u of c.step_image_urls ?? []) {
+            const f = localMediaPath(u);
+            if (!f || kindOf(f) !== 'image') return fail('Each step_image_urls entry must be an image link created by generate_image (…/media/…).');
+            stepFiles.push(f);
+          }
+          let talkFile;
+          if (c.talk_image_url) {
+            talkFile = localMediaPath(c.talk_image_url);
+            if (!talkFile || kindOf(talkFile) !== 'image') return fail('talk_image_url must be an image link created by generate_image (…/media/…).');
+          }
+          characters.push({ ...c, file, stepFiles, talkFile });
         }
         // check every character now so a bad picture is reported at once, not at assembly time
         for (const c of characters) {
           try {
-            await animate.keyCharacter(c.file);
+            for (const f of [c.file, ...c.stepFiles, ...(c.talkFile ? [c.talkFile] : [])]) await animate.keyCharacter(f);
           } catch (err) {
             if (err instanceof StudioError) return fail(err.message);
             return fail(`Could not read a character image: ${err?.message || err}`);
