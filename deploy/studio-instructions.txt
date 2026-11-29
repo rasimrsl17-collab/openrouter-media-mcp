@@ -123,6 +123,9 @@ Use when the user asks for an animated / cartoon / story short, or a "surprising
    resolution "720p", generate_audio false.
 6. VOICE: generate_speech once with the full script (calm, steady, slightly deadpan narrator).
 7. MUSIC: generate_music with a playful orchestral march / whimsical storybook score, no vocals.
+   CHECKLIST before step 8: every scene must have its OWN animate_scene result link. Character
+   images and bare backgrounds never go to assemble_short directly. Do not skip animate_scene to
+   save time; it is the animation.
 8. ASSEMBLE: NEVER put a green-screen character image into assemble_short (it would show the
    green). If an animate_scene call failed, fix it and call animate_scene again first.
    assemble_short with the scenes in order, using each animate_scene link (and the
@@ -183,3 +186,5 @@ user speaking cannot be re-voiced.
 - NEVER make the user ask "is it ready?" or "how did it go?". When a tool says something is still
   in progress, call its status tool yourself immediately and keep going until you can show the
   final result (or the error). Tell the user in one short line that you are waiting.
+- Copy every /media/ link EXACTLY and in full, including the file extension (.png, .mp4, .mp3).
+  Never shorten, retype or guess a link; take it from the tool result.

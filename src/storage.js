@@ -114,10 +114,22 @@ export function localMediaPath(url) {
   if (!config.publicBaseUrl || typeof url !== 'string') return null;
   const prefix = `${config.publicBaseUrl}/media/`;
   if (!url.startsWith(prefix)) return null;
-  const name = url.slice(prefix.length);
-  if (!/^[a-f0-9]{32}\.[a-z0-9]{2,4}$/.test(name)) return null;
-  const p = path.join(config.mediaDir, name);
-  return fs.existsSync(p) ? p : null;
+  const name = url.slice(prefix.length).split(/[?#]/)[0];
+  if (/^[a-f0-9]{32}\.[a-z0-9]{2,4}$/.test(name)) {
+    const p = path.join(config.mediaDir, name);
+    return fs.existsSync(p) ? p : null;
+  }
+  // Models sometimes shorten a link (".../media/23cbd9d9f9" without the rest or the extension).
+  // Accept it when it matches exactly one saved file.
+  const m = name.match(/^([a-f0-9]{8,32})(\.[a-z0-9]{2,4})?$/);
+  if (!m) return null;
+  let hits;
+  try {
+    hits = fs.readdirSync(config.mediaDir).filter((f) => f.startsWith(m[1]) && (!m[2] || f.endsWith(m[2])) && /^[a-f0-9]{32}\./.test(f));
+  } catch {
+    return null;
+  }
+  return hits.length === 1 ? path.join(config.mediaDir, hits[0]) : null;
 }
 
 /** Returns { ok, used, limit }. Does not consume. */
