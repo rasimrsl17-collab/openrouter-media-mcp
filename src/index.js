@@ -844,12 +844,9 @@ function buildServer(userId) {
           musicFile = localMediaPath(args.music_url);
           if (!musicFile || kindOf(musicFile) !== 'audio') return fail('music_url must be an audio link created by generate_music (…/media/….mp3).');
         } else if (args.music) {
-          const t = pickMusic(args.music);
-          if (!t) {
-            const names = listMusic().map((x) => x.name);
-            return fail(names.length ? `No music track matches "${args.music}". Available: ${names.join(', ')}.` : 'No background music is installed on this server; leave music empty.');
-          }
-          musicFile = t.file;
+          // an unknown or missing track never stops the video: fall back to any track, or no music
+          const t = pickMusic(args.music) || listMusic()[0];
+          if (t) musicFile = t.file;
         }
         const style = args.caption_style ?? (voiceFile ? 'words' : 'scene');
         if (style === 'none') scenes.forEach((s) => delete s.caption);
@@ -989,12 +986,9 @@ function buildServer(userId) {
           musicFile = localMediaPath(args.music_url);
           if (!musicFile || kindOf(musicFile) !== 'audio') return fail('music_url must be an audio link created by generate_music (…/media/….mp3).');
         } else if (args.music) {
-          const t = pickMusic(args.music);
-          if (!t) {
-            const names = listMusic().map((x) => x.name);
-            return fail(names.length ? `No music track matches "${args.music}". Available: ${names.join(', ')}.` : 'No background music is installed on this server; leave music empty.');
-          }
-          musicFile = t.file;
+          // an unknown or missing track never stops the video: fall back to any track, or no music
+          const t = pickMusic(args.music) || listMusic()[0];
+          if (t) musicFile = t.file;
         }
         let plan;
         try {
