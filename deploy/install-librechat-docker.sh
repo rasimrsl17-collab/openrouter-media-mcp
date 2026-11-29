@@ -215,8 +215,18 @@ import re, sys
 path = sys.argv[1]
 text = open(path, encoding="utf-8").read()
 MARK = "velorafy-sidebar-closed"
+SCRIPT = "<script>try{localStorage.setItem(\"unifiedSidebarExpanded\",\"false\")}catch(e){}</script>"
+# matched on <head> so it never collides with other sub_filter rules on </head> (branding, meta tags)
+NEW = "sub_filter '<head>' '<head>" + SCRIPT + "';"
+OLD = "sub_filter '</head>' '" + SCRIPT + "</head>';"
 if MARK in text:
-    print("sidebar skripti artıq var — keçildi")
+    if OLD in text:
+        text = text.replace(OLD, NEW)
+        with open(path, "r+", encoding="utf-8") as f:
+            f.seek(0); f.write(text); f.truncate()
+        print("sidebar skripti yeniləndi (<head>)")
+    else:
+        print("sidebar skripti artıq var — keçildi")
     sys.exit(0)
 
 def block_end(t, open_idx):
@@ -257,7 +267,7 @@ for m in reversed(list(re.finditer(r"^([ \t]*)location / \{", text, re.M))):
             # a proxy_set_header here would drop the server-level ones, so carry them over
             lines += srv
         lines.append("proxy_set_header Accept-Encoding $velorafy_ae;")
-    lines.append("sub_filter '</head>' '<script>try{localStorage.setItem(\"unifiedSidebarExpanded\",\"false\")}catch(e){}</script></head>';")
+    lines.append(NEW)
     # an existing sub_filter setup (e.g. branding) already has these; nginx refuses duplicates
     if not re.search(r"^\s*sub_filter_once\s", body, re.M):
         lines.append("sub_filter_once on;")
