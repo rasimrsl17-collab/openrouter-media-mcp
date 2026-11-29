@@ -583,9 +583,18 @@ function buildServer(userId) {
         if (args.first_frame_image_url) {
           const fi = caps?.supported_frame_images;
           if (fi && !fi.includes('first_frame')) return fail(`${m.model} does not accept a first-frame image.`);
-          body.frame_images = [
-            { type: 'image_url', image_url: { url: args.first_frame_image_url }, frame_type: 'first_frame' },
-          ];
+          // video models accept only JPEG/PNG frames; some image models return WebP: convert our own files
+          let frameUrl = args.first_frame_image_url;
+          const own = localMediaPath(frameUrl);
+          if (own && !/\.(png|jpe?g)$/i.test(own)) {
+            try {
+              const png = await sharp(own).png().toBuffer();
+              frameUrl = saveMedia(png, 'image/png').url || frameUrl;
+            } catch (err) {
+              return fail(`Could not convert the first-frame image to PNG: ${err?.message || err}`);
+            }
+          }
+          body.frame_images = [{ type: 'image_url', image_url: { url: frameUrl }, frame_type: 'first_frame' }];
         }
 
         // Hold the estimated cost; once the job exists it becomes a provisional charge that is

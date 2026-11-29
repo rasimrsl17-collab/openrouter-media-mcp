@@ -199,6 +199,16 @@ try {
   r = await clientB.callTool({ name: 'check_video_status', arguments: { job_id: quickJob } });
   assert.ok(!r.isError && r.content.some((c) => c.type === 'resource'), JSON.stringify(r).slice(0, 400));
   ok('generate_video wait:false returns the job at once; check_video_status collects it');
+  {
+    // a WebP image (some image models return WebP) is converted to PNG before it goes to the video model
+    const webpName = 'e'.repeat(32) + '.webp';
+    await sharp({ create: { width: 90, height: 160, channels: 3, background: '#336699' } }).webp().toFile(path.join(tmp, 'media', webpName));
+    r = await clientB.callTool({ name: 'generate_video', arguments: { prompt: 'p', wait: false, first_frame_image_url: `http://127.0.0.1:${MCP_PORT}/media/${webpName}` } });
+    assert.ok(!r.isError, JSON.stringify(r));
+    const sent = seen.findLast((x) => x.path === '/videos' && x.method === 'POST').body.frame_images[0].image_url.url;
+    assert.ok(/\/media\/[a-f0-9]{32}\.png$/.test(sent), 'first frame sent as PNG: ' + sent);
+    ok('generate_video: WebP first frame converted to PNG');
+  }
 
   // 9. speech
   r = await client.callTool({ name: 'generate_speech', arguments: { text: 'Salam dünya', show: true } });
