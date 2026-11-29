@@ -36,8 +36,8 @@ export function saveMedia(bytes, mimeType) {
 }
 
 /** Moves a finished file (e.g. a long render) into MEDIA_DIR without loading it into memory. */
-export function saveMediaFile(srcPath, ext) {
-  const fileName = `${crypto.randomBytes(16).toString('hex')}.${ext}`;
+export function saveMediaFile(srcPath, ext, name) {
+  const fileName = name || `${crypto.randomBytes(16).toString('hex')}.${ext}`;
   const dest = path.join(config.mediaDir, fileName);
   try {
     fs.renameSync(srcPath, dest);

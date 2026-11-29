@@ -122,7 +122,9 @@ Use when the user asks for an animated / cartoon / story short, or a "surprising
    - size: height 0.25 far away, 0.42 normal, 0.65 close-up; position left/center/right
    - camera: push_in for tension, pan_left / pan_right to follow action, pull_out to reveal the
      consequence, static for jokes. Vary the camera from scene to scene.
-   animate_scene is free and needs no video model. Never put text, captions or signs in images.
+   animate_scene is free and needs no video model. It answers at once (the scene renders in the
+   background): call it for ALL scenes, then call assemble_short, which waits for the scenes. If
+   assemble_short says scenes are still rendering, call it again with the same arguments. Never put text, captions or signs in images.
    Optional (only if the user wants extra realism, max 1 clip): for the SNAP beat call
    generate_video with first_frame_image_url = that background, aspect_ratio "9:16",
    resolution "720p", generate_audio false.

@@ -305,6 +305,71 @@ async function videoOutcome(jobId, job) {
   };
 }
 
+
+// ---------- animated scenes: background queue ----------------------------------
+// LibreChat sends many animate_scene calls at the same time. Rendering them inside the calls made
+// them wait for the single render slot and fail with "busy" after 90 s. Now each call checks its
+// inputs, queues the render and returns the final link at once; the queue renders one scene after
+// another in the background and assemble_short waits for the scenes it needs.
+const pendingScenes = new Map(); // fileName -> { userId, done, finished, error }
+let sceneChain = Promise.resolve();
+
+function queueScene(userId, job) {
+  const fileName = `${crypto.randomBytes(16).toString('hex')}.mp4`;
+  const entry = { userId, finished: false, error: null };
+  entry.done = sceneChain = sceneChain.then(async () => {
+    const outFile = animate.tmpVideo();
+    try {
+      await acquire(60 * 60_000);
+      try {
+        await animate.renderScene({ ...job, outFile });
+      } finally {
+        release();
+      }
+      saveMediaFile(outFile, 'mp4', fileName);
+      logUsage({ kind: 'animate', userId, seconds: job.seconds, characters: job.characters.length });
+    } catch (err) {
+      entry.error = err?.message || String(err);
+      consumeQuota(userId, 'anim', -1);
+      if (!(err instanceof StudioError)) console.error('[animate_scene]', err);
+    } finally {
+      entry.finished = true;
+      fs.rmSync(path.dirname(outFile), { recursive: true, force: true });
+      setTimeout(() => pendingScenes.delete(fileName), 6 * 3600_000).unref();
+    }
+  });
+  pendingScenes.set(fileName, entry);
+  return fileName;
+}
+
+/** The queued scene a /media/ link points to (also when the model shortened the link). */
+function pendingSceneFor(url, userId) {
+  if (!config.publicBaseUrl || typeof url !== 'string') return null;
+  const prefix = `${config.publicBaseUrl}/media/`;
+  if (!url.startsWith(prefix)) return null;
+  const name = url.slice(prefix.length).split(/[?#]/)[0];
+  let e = pendingScenes.get(name);
+  if (!e && /^[a-f0-9]{8,32}(\.mp4)?$/.test(name)) {
+    const stem = name.replace(/\.mp4$/, '');
+    const hits = [...pendingScenes.keys()].filter((k) => k.startsWith(stem));
+    if (hits.length === 1) e = pendingScenes.get(hits[0]);
+  }
+  return e && e.userId === userId ? e : null;
+}
+
+/** Waits (up to maxMs) for the queued scenes among urls. Returns { waiting, errors }. */
+async function waitForScenes(urls, userId, maxMs, signal) {
+  const list = urls.map((u, i) => ({ i, e: pendingSceneFor(u, userId) })).filter((x) => x.e);
+  const open = list.filter((x) => !x.e.finished);
+  if (open.length) {
+    await Promise.race([Promise.all(open.map((x) => x.e.done)), sleep(maxMs, signal)]);
+  }
+  return {
+    waiting: list.filter((x) => !x.e.finished).length,
+    errors: list.filter((x) => x.e.finished && x.e.error).map((x) => `Scene ${x.i + 1}: ${x.e.error}`),
+  };
+}
+
 // ---------- MCP server ----------------------------------------------------------
 
 function buildServer(userId) {
@@ -842,9 +907,23 @@ function buildServer(userId) {
           language: z.string().max(5).optional().describe('ISO code of the voiceover language (e.g. en, tr, es) for better word captions'),
         },
       },
-      async (args) => {
+      async (args, ctx) => {
         const q = checkQuota(userId, 'short', 1);
         if (!q.ok) return quotaError('short video', q);
+        const pend = await waitForScenes(args.scenes.map((s) => s.media_url), userId, 170_000, ctx?.signal);
+        if (pend.errors.length) {
+          return fail(`Some animated scenes failed: ${pend.errors.join('; ')}. Call animate_scene again for those scenes, then assemble_short with the new links.`);
+        }
+        if (pend.waiting) {
+          return {
+            content: [
+              text(
+                `${pend.waiting} animated scene(s) are still rendering. Tell the user in one line that the video is almost ready, ` +
+                  `then call assemble_short again with exactly the same arguments.${AUTO}`,
+              ),
+            ],
+          };
+        }
         const scenes = [];
         for (const [i, s] of args.scenes.entries()) {
           const file = localMediaPath(s.media_url);
@@ -1169,39 +1248,30 @@ function buildServer(userId) {
           if (!file || kindOf(file) !== 'image') return fail('Each character image_url must be an image link created by generate_image (…/media/…).');
           characters.push({ ...c, file });
         }
-        const outFile = animate.tmpVideo();
-        try {
-          await acquire();
-        } catch (err) {
-          return fail(err.message);
+        // check every character now so a bad picture is reported at once, not at assembly time
+        for (const c of characters) {
+          try {
+            await animate.keyCharacter(c.file);
+          } catch (err) {
+            if (err instanceof StudioError) return fail(err.message);
+            return fail(`Could not read a character image: ${err?.message || err}`);
+          }
         }
-        try {
-          if (ctx?.signal?.aborted) return fail('Stopped by the user.');
-          await animate.renderScene({
-            backgroundFile,
-            characters,
-            seconds: args.seconds,
-            camera: args.camera ?? 'push_in',
-            impactAt: args.impact_at ?? [],
-            outFile,
-          });
-        } catch (err) {
-          fs.rmSync(path.dirname(outFile), { recursive: true, force: true });
-          if (err instanceof StudioError) return fail(err.message);
-          console.error('[animate_scene]', err);
-          return fail(`Could not animate the scene: ${err?.message || err}`);
-        } finally {
-          release();
-        }
-        const saved = saveMediaFile(outFile, 'mp4');
-        fs.rmSync(path.dirname(outFile), { recursive: true, force: true });
-        if (!saved.url) return fail('PUBLIC_BASE_URL is not configured, so the video cannot be used.');
+        if (!config.publicBaseUrl) return fail('PUBLIC_BASE_URL is not configured, so the video cannot be used.');
         consumeQuota(userId, 'anim', 1);
-        logUsage({ kind: 'animate', userId, seconds: args.seconds, characters: characters.length });
+        const fileName = queueScene(userId, {
+          backgroundFile,
+          characters,
+          seconds: args.seconds,
+          camera: args.camera ?? 'push_in',
+          impactAt: args.impact_at ?? [],
+        });
         return {
           content: [
             text(
-              `Animated scene ready (${args.seconds}s, 1080x1920, no sound). Use this exact link as this scene in assemble_short: ${saved.url}`,
+              `Scene queued (${args.seconds}s, 1080x1920, no sound); it renders in the background. Use this exact link as this ` +
+                `scene in assemble_short (it waits for the scene to finish): ${config.publicBaseUrl}/media/${fileName} . ` +
+                'Queue all the other scenes now, then call assemble_short.',
             ),
           ],
         };

@@ -26,6 +26,7 @@ customers.set('user-B', { spend: 0, max_budget: 100 });
 customers.set('user-FREE', { spend: 0.0007, max_budget: 0.0012, models: ['gemma-3-4b-it'] });
 customers.set('user-stop', { spend: 0, max_budget: 100 });
 customers.set('user-hidden', { spend: 0, max_budget: 100 });
+customers.set('user-anim', { spend: 0, max_budget: 100 });
 customers.set('user-C', { spend: 0, max_budget: 0.25 });
 customers.set('user-V', { spend: 0, max_budget: 10 });
 customers.set('user-BLOCKED', { spend: 0, max_budget: 100, blocked: true });
@@ -691,25 +692,37 @@ try {
     await sharp({ create: { width: 400, height: 400, channels: 3, background: '#996633' } }).png().toFile(path.join(mdir, plainName));
     const base = `http://127.0.0.1:${MCP_PORT}/media/`;
     const t0 = Date.now();
-    r = await client.callTool({
-      name: 'animate_scene',
-      arguments: {
-        background_url: base + bgName,
-        seconds: 2,
-        camera: 'pan_left',
-        impact_at: [1],
-        characters: [
-          { image_url: base + chName, motion: 'walk_in_from_left', position: 'left' },
-          { image_url: base + chName, motion: 'jump', position: 'right', flip: true, start: 0.5 },
-        ],
-      },
-    });
-    assert.ok(!r.isError, JSON.stringify(r));
-    const animUrl = r.content[0].text.match(/(http\S+\.mp4)/)[1];
+    // LibreChat fires all scene calls at once: every one must be accepted (this failed with "busy")
+    const animC = await connect({ 'x-api-key': 'sekret', 'x-user-id': 'user-anim' });
+    const calls = await Promise.all(
+      [0, 1, 2, 3, 4, 5].map((i) =>
+        animC.callTool({
+          name: 'animate_scene',
+          arguments: {
+            background_url: base + bgName,
+            seconds: 2,
+            camera: i % 2 ? 'pan_left' : 'push_in',
+            impact_at: [1],
+            characters: [
+              { image_url: base + chName, motion: 'walk_in_from_left', position: 'left' },
+              { image_url: base + chName, motion: 'jump', position: 'right', flip: true, start: 0.5 },
+            ],
+          },
+        }),
+      ),
+    );
+    const queuedIn = Date.now() - t0;
+    for (const c of calls) assert.ok(!c.isError, JSON.stringify(c));
+    assert.ok(queuedIn < 10000, 'scenes must be queued at once, took ' + queuedIn);
+    const animUrls = calls.map((c) => c.content[0].text.match(/(http\S+\.mp4)/)[1]);
+    r = await animC.callTool({ name: 'assemble_short', arguments: { scenes: animUrls.map((u) => ({ media_url: u, seconds: 2 })), caption_style: 'none' } });
+    assert.ok(!r.isError && /Short video ready/.test(r.content[0].text), JSON.stringify(r).slice(0, 400));
     const animFile = path.join(tmp, 'anim.mp4');
-    fs.writeFileSync(animFile, Buffer.from(await (await fetch(animUrl)).arrayBuffer()));
+    const shortUrl = r.content[0].text.match(/(http\S+\.mp4)/)[1];
+    fs.writeFileSync(animFile, Buffer.from(await (await fetch(shortUrl)).arrayBuffer()));
     const dur = Number(execFileSync('ffprobe', ['-v', 'error', '-show_entries', 'format=duration', '-of', 'csv=p=0', animFile]).toString());
-    assert.ok(Math.abs(dur - 2) < 0.15, 'duration ' + dur);
+    assert.ok(Math.abs(dur - 12) < 0.5, 'duration ' + dur);
+    await animC.close();
     r = await client.callTool({
       name: 'animate_scene',
       arguments: { background_url: base + bgName, seconds: 2, characters: [{ image_url: base + plainName, motion: 'idle' }] },
@@ -721,7 +734,7 @@ try {
     assert.ok(r.isError && /animate_scene/.test(r.content[0].text), 'green-screen image must be refused in assemble_short: ' + JSON.stringify(r));
     r = await client.callTool({ name: 'assemble_short', arguments: { scenes: [{ media_url: base + bgName.slice(0, 10) + '.png', seconds: 2 }] } });
     assert.ok(!r.isError, 'shortened link must resolve: ' + JSON.stringify(r).slice(0, 300));
-    ok(`animate_scene: green-screen characters animated over a background in ${Date.now() - t0} ms; non-green and foreign images refused; raw green-screen images refused in assemble_short`);
+    ok(`animate_scene: 6 parallel scenes queued in ${queuedIn} ms and assembled into one short (${Date.now() - t0} ms total); non-green and foreign images refused; raw green-screen images refused in assemble_short`);
   }
 
   {

@@ -311,6 +311,7 @@ export async function renderScene({ backgroundFile, characters = [], seconds, ca
       h,
       baseX: (typeof c.position === 'number' ? clamp(c.position, 0, 1) : (POSITIONS[c.position] ?? 0.5)) * CW,
       shadow: await shadowImage(w * 0.85),
+      cache: new Map(),
     });
   }
   const groundY = GROUND * CH;
@@ -357,11 +358,22 @@ export async function renderScene({ backgroundFile, characters = [], seconds, ca
         // transformed character card
         const w = Math.max(2, Math.round(c.w * ps.sx));
         const h = Math.max(2, Math.round(c.h * ps.sy));
-        let img = sharp(c.data, { raw: { width: c.w, height: c.h, channels: 4 } }).resize(w, h, { fit: 'fill' });
-        if (Math.abs(ps.angle) > 0.05) img = img.rotate(ps.angle, { background: { r: 0, g: 0, b: 0, alpha: 0 } });
-        const { data, info } = await img.ensureAlpha().raw().toBuffer({ resolveWithObject: true });
+        // walk/idle cycles repeat the same few poses: transform each pose once and reuse it
+        const angle = Math.round(ps.angle * 4) / 4;
+        const key = `${w}x${h}@${angle}`;
+        let card = c.cache.get(key);
+        if (!card) {
+          let img = sharp(c.data, { raw: { width: c.w, height: c.h, channels: 4 } });
+          if (w !== c.w || h !== c.h) img = img.resize(w, h, { fit: 'fill' });
+          if (Math.abs(angle) > 0.05) img = img.rotate(angle, { background: { r: 0, g: 0, b: 0, alpha: 0 } });
+          const r = await img.ensureAlpha().raw().toBuffer({ resolveWithObject: true });
+          card = { data: r.data, info: r.info };
+          if (c.cache.size > 150) c.cache.delete(c.cache.keys().next().value);
+          c.cache.set(key, card);
+        }
+        const { data, info } = card;
         // keep the feet on the anchor point while rotating around the card's centre
-        const th = (ps.angle * Math.PI) / 180;
+        const th = (angle * Math.PI) / 180;
         const footX = -(h / 2) * Math.sin(th);
         const footY = (h / 2) * Math.cos(th);
         const ax = ps.x;
@@ -373,7 +385,7 @@ export async function renderScene({ backgroundFile, characters = [], seconds, ca
       const v = cameraView(camera, t, seconds, impactAt);
       const frame = await sharp(canvas, { raw: { width: CW, height: CH, channels: 3 } })
         .extract(v)
-        .resize(W, H, { kernel: 'lanczos3' })
+        .resize(W, H, { kernel: 'linear' })
         .raw()
         .toBuffer();
       await write(frame);
