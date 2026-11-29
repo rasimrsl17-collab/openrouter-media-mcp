@@ -711,7 +711,9 @@ try {
     assert.ok(r.isError && /green/.test(r.content[0].text), JSON.stringify(r));
     r = await client.callTool({ name: 'animate_scene', arguments: { background_url: 'https://evil.example/x.png', seconds: 2 } });
     assert.ok(r.isError && /generate_image/.test(r.content[0].text));
-    ok(`animate_scene: green-screen characters animated over a background in ${Date.now() - t0} ms; non-green and foreign images refused`);
+    r = await client.callTool({ name: 'assemble_short', arguments: { scenes: [{ media_url: base + chName, seconds: 2 }] } });
+    assert.ok(r.isError && /animate_scene/.test(r.content[0].text), 'green-screen image must be refused in assemble_short: ' + JSON.stringify(r));
+    ok(`animate_scene: green-screen characters animated over a background in ${Date.now() - t0} ms; non-green and foreign images refused; raw green-screen images refused in assemble_short`);
   }
 
   {

@@ -824,6 +824,12 @@ function buildServer(userId) {
           if (!file || (kind !== 'image' && kind !== 'video')) {
             return fail(`Scene ${i + 1}: use an image or video link created by this server's tools (…/media/…); got ${s.media_url}`);
           }
+          if (kind === 'image' && (await animate.isGreenScreen(file))) {
+            return fail(
+              `Scene ${i + 1} is a character on a green screen, not a scene. Never put character images into assemble_short: ` +
+                'call animate_scene with a background image and this character, then use the animate_scene mp4 link here.',
+            );
+          }
           scenes.push({ file, kind, seconds: s.seconds, caption: s.caption });
         }
         let voiceFile;

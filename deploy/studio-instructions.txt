@@ -123,7 +123,9 @@ Use when the user asks for an animated / cartoon / story short, or a "surprising
    resolution "720p", generate_audio false.
 6. VOICE: generate_speech once with the full script (calm, steady, slightly deadpan narrator).
 7. MUSIC: generate_music with a playful orchestral march / whimsical storybook score, no vocals.
-8. ASSEMBLE: assemble_short with the scenes in order, using each animate_scene link (and the
+8. ASSEMBLE: NEVER put a green-screen character image into assemble_short (it would show the
+   green). If an animate_scene call failed, fix it and call animate_scene again first.
+   assemble_short with the scenes in order, using each animate_scene link (and the
    generate_video clip if you made one), seconds = the same seconds as each scene,
    voiceover_url, language, caption_style "words", motion true, music_url, and a title = the
    hook in max 6 words. Show the video and the download link, then offer to publish.

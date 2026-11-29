@@ -361,6 +361,30 @@ export async function renderScene({ backgroundFile, characters = [], seconds, ca
   }
 }
 
+/** True for a character drawn on a green screen (an animate_scene input, not a finished scene). */
+export async function isGreenScreen(file) {
+  try {
+    const { data, info } = await sharp(file).resize(32, 32, { fit: 'fill' }).removeAlpha().raw().toBuffer({ resolveWithObject: true });
+    let green = 0;
+    let edge = 0;
+    let edgeGreen = 0;
+    for (let y = 0; y < info.height; y++) {
+      for (let x = 0; x < info.width; x++) {
+        const i = (y * info.width + x) * 3;
+        const g = data[i + 1] - Math.max(data[i], data[i + 2]) > 40;
+        if (g) green++;
+        if (x === 0 || y === 0 || x === info.width - 1 || y === info.height - 1) {
+          edge++;
+          if (g) edgeGreen++;
+        }
+      }
+    }
+    return green / (info.width * info.height) > 0.3 && edgeGreen / edge > 0.7;
+  } catch {
+    return false;
+  }
+}
+
 export function tmpVideo() {
   return path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'anim-')), 'scene.mp4');
 }
