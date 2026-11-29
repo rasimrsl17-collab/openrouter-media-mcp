@@ -45,6 +45,7 @@ import * as social from './social.js';
 import * as longform from './longform.js';
 import { importMedia } from './imports.js';
 import { mouthCues, mouthOpenAt } from './lipsync.js';
+import { findStockVideo, StockError } from './stock.js';
 
 const PCM_ONLY_PREFIXES = ['google/gemini', 'heygen/']; // per OpenRouter TTS docs: these return only pcm
 const TERMINAL = new Set(['completed', 'failed', 'cancelled', 'expired']);
@@ -1200,6 +1201,51 @@ function buildServer(userId) {
           content: [
             text('Thumbnail ready (1280x720).' + imageShowText(shown.marker) + (saved.url ? ` Download link: ${saved.url}` : '')),
             shown.item,
+          ],
+        };
+      },
+    );
+  }
+
+  // ----- Creator Studio: free stock video (Pexels) -----
+  if (config.pexelsApiKey && config.limitStockPerDay > 0) {
+    server.registerTool(
+      'find_stock_video',
+      {
+        title: 'Find a free stock video',
+        description:
+          'Find a REAL free stock video clip (Pexels) for a scene: nature, cities, people working, sports, food, technology… ' +
+          'Use it instead of generate_image when real footage fits the scene better (real places and actions look alive and ' +
+          'cost nothing). Returns a /media/ mp4 link (no sound) to use as a scene in assemble_short or assemble_long. ' +
+          'Search in simple English (2-4 words, e.g. "farmer plowing field"). If the clip does not fit, call again with ' +
+          'skip 1, 2… for the next result. Free. Pexels asks for a credit: add the returned credit line to the post caption.',
+        inputSchema: {
+          query: z.string().min(2).max(80).describe('2-4 simple English words describing the shot'),
+          orientation: z.enum(['portrait', 'landscape']).optional().describe('portrait for Shorts/TikTok/Reels (default), landscape for long YouTube videos'),
+          min_seconds: z.number().min(1).max(30).optional().describe('Shortest clip length you need (default 4)'),
+          skip: z.number().int().min(0).max(10).optional().describe('0 = best match, 1 = next one, …'),
+        },
+      },
+      async (args) => {
+        const q = checkQuota(userId, 'stock', 1);
+        if (!q.ok) return quotaError('stock video', q);
+        if (!config.publicBaseUrl) return fail('PUBLIC_BASE_URL is not configured, so the video cannot be used.');
+        let r;
+        try {
+          r = await findStockVideo({ query: args.query, orientation: args.orientation, minSeconds: args.min_seconds ?? 4, skip: args.skip ?? 0 });
+        } catch (err) {
+          if (err instanceof StockError) return fail(err.message);
+          console.error('[find_stock_video]', err);
+          return fail(`Could not get a stock video: ${err?.message || err}`);
+        }
+        consumeQuota(userId, 'stock', 1);
+        logUsage({ kind: 'stock', userId, query: args.query, seconds: r.seconds });
+        return {
+          content: [
+            text(
+              `Stock clip ready (${r.seconds.toFixed(1)}s, ${r.width}x${r.height}, no sound). Use this exact link as a scene: ${r.url} . ` +
+                `Credit for the caption: "${r.credit}" (${r.pageUrl}).${WORKING}`,
+            ),
           ],
         };
       },

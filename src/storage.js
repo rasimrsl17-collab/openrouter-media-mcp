@@ -107,6 +107,7 @@ const LIMITS = {
   music: () => config.limitMusicPerDay,
   import: () => config.limitImportsPerDay,
   anim: () => config.limitAnimationsPerDay,
+  stock: () => config.limitStockPerDay,
 };
 
 /** Path of a file this server saved, from its public /media URL; null for anything else. */

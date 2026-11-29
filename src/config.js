@@ -114,6 +114,10 @@ export const config = {
   longFps: int('LONG_FPS', 25),
   limitAnimationsPerDay: int('LIMIT_ANIMATIONS_PER_DAY', 150), // animate_scene (CPU only)
   limitThumbnailsPerDay: int('LIMIT_THUMBNAILS_PER_DAY', 30), // 0 disables make_thumbnail
+  // free stock video (Pexels); the tool is off without a key
+  pexelsApiKey: (process.env.PEXELS_API_KEY || '').trim(),
+  pexelsApiUrl: process.env.PEXELS_API_URL || 'https://api.pexels.com',
+  limitStockPerDay: int('LIMIT_STOCK_PER_DAY', 60),
 
   // ---- Creator Studio: publishing through Post for Me (empty key = social tools disabled) ----
   postForMeKey: process.env.POSTFORME_API_KEY || '',

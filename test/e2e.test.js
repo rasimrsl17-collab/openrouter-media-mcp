@@ -8,7 +8,7 @@ import assert from 'node:assert/strict';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { execFileSync } from 'node:child_process';
-import { start, seen, startLitellm, customers, litellmSeen, startPostForMe, pfm, pfmSeen, sttSeen, musicSeen } from './mock-openrouter.js';
+import { start, seen, startLitellm, customers, litellmSeen, startPostForMe, pfm, pfmSeen, sttSeen, musicSeen, startPexels, pexelsSeen } from './mock-openrouter.js';
 import sharp from 'sharp';
 const sharpMeta = (b) => sharp(b).metadata();
 
@@ -20,6 +20,8 @@ const mock = await start(MOCK_PORT);
 const llMock = await startLitellm(LL_PORT);
 const ZN_PORT = 4557;
 const znMock = await startPostForMe(ZN_PORT);
+const PX_PORT = 4558;
+const pxMock = await startPexels(PX_PORT);
 // two paying users with plenty of credit, a free user, and a nearly empty one
 customers.set('user-A', { spend: 1, max_budget: 100 });
 customers.set('user-B', { spend: 0, max_budget: 100 });
@@ -53,6 +55,8 @@ const proc = spawn(process.execPath, ['src/index.js'], {
     ESTIMATE_IMAGE_USD: '0.08',
     ESTIMATE_VIDEO_USD_PER_SECOND: '0.08',
     POSTFORME_API_KEY: 'pfm-key',
+    PEXELS_API_KEY: 'pexels-test',
+    PEXELS_API_URL: `http://127.0.0.1:${PX_PORT}`,
     POSTFORME_BASE_URL: `http://127.0.0.1:${ZN_PORT}`,
     SOCIAL_WAIT_SECONDS: '4',
     SOCIAL_POST_FEE_USD: '0.02',
@@ -103,7 +107,7 @@ try {
   const client = await connect({ 'x-api-key': 'sekret', 'x-user-id': 'user-A' });
   const tools = (await client.listTools()).tools.map((t) => t.name).sort();
   assert.deepEqual(tools, [
-    'animate_scene', 'assemble_long', 'assemble_short', 'check_video_status', 'cut_clips', 'generate_image', 'generate_music', 'generate_speech', 'generate_video',
+    'animate_scene', 'assemble_long', 'assemble_short', 'check_video_status', 'cut_clips', 'find_stock_video', 'generate_image', 'generate_music', 'generate_speech', 'generate_video',
     'get_long_video', 'get_video_transcript', 'import_media', 'list_media_models', 'make_thumbnail', 'social_cancel_post', 'social_connect_account',
     'social_list_accounts', 'social_list_scheduled', 'social_post_status', 'social_publish', 'transcribe_video',
   ]);
@@ -739,6 +743,28 @@ try {
   }
 
   {
+    // free stock video (Pexels): portrait match, smallest file that is still big enough, credit line
+    const stC = await connect({ 'x-api-key': 'sekret', 'x-user-id': 'user-hidden' });
+    r = await stC.callTool({ name: 'find_stock_video', arguments: { query: 'farmer plowing field' } });
+    assert.ok(!r.isError, JSON.stringify(r));
+    assert.ok(/Video by Ana Lens on Pexels/.test(r.content[0].text) && !r.content.some((c) => c.type !== 'text'), r.content[0].text);
+    const ps = pexelsSeen.find((x) => x.query?.query === 'farmer plowing field');
+    assert.equal(ps.query.orientation, 'portrait');
+    assert.equal(pexelsSeen.findLast((x) => x.file).file, '1080', 'picks the 1080x1920 file, not 4K');
+    const stockUrl = r.content[0].text.match(/(http\S+\.mp4)/)[1];
+    const stockFile = path.join(tmp, 'stock.mp4');
+    fs.writeFileSync(stockFile, Buffer.from(await (await fetch(stockUrl)).arrayBuffer()));
+    const info = JSON.parse(execFileSync('ffprobe', ['-v', 'error', '-show_entries', 'stream=codec_type', '-of', 'json', stockFile]).toString());
+    assert.deepEqual(info.streams.map((x) => x.codec_type), ['video'], 'no audio track');
+    r = await stC.callTool({ name: 'assemble_short', arguments: { scenes: [{ media_url: stockUrl, seconds: 3 }], caption_style: 'none' } });
+    assert.ok(!r.isError, JSON.stringify(r).slice(0, 300));
+    r = await stC.callTool({ name: 'find_stock_video', arguments: { query: 'nothing here' } });
+    assert.ok(r.isError && /No stock video/.test(r.content[0].text));
+    await stC.close();
+    ok('find_stock_video: Pexels clip stored without sound, right size picked, credit line, usable in assemble_short');
+  }
+
+  {
     // Stop button: the tool must answer within ~1 s instead of waiting for the model
     const ac = new AbortController();
     const t0 = Date.now();
@@ -766,4 +792,5 @@ try {
   mock.close();
   llMock.close();
   znMock.close();
+  pxMock.close();
 }

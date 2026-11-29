@@ -236,3 +236,38 @@ export function startPostForMe(port) {
     const s = pf.listen(port, () => r(s));
   });
 }
+
+// ---------- Pexels mock ----------
+export const pexelsSeen = [];
+const px = express();
+let pxPort = 0;
+const pxClip = (() => {
+  const f = `/tmp/pexels-mock-${process.pid}.mp4`;
+  execFileSync('ffmpeg', ['-loglevel', 'error', '-y', '-f', 'lavfi', '-i', 'testsrc=size=540x960:rate=25:duration=6', '-pix_fmt', 'yuv420p', f]);
+  return f;
+})();
+px.get('/v1/videos/search', (req, res) => {
+  pexelsSeen.push({ query: req.query, auth: req.get('authorization') });
+  if (req.get('authorization') !== 'pexels-test') return res.status(401).json({ error: 'bad key' });
+  if (req.query.query === 'nothing here') return res.json({ page: 1, per_page: 15, total_results: 0, videos: [] });
+  const file = (w, h, q) => ({ id: w, quality: q, file_type: 'video/mp4', width: w, height: h, link: `http://127.0.0.1:${pxPort}/files/clip.mp4?w=${w}` });
+  res.json({
+    page: 1,
+    per_page: 15,
+    total_results: 2,
+    videos: [
+      { id: 1, width: 1920, height: 1080, duration: 12, url: 'https://www.pexels.com/video/1/', user: { name: 'Wide Person' }, video_files: [file(1920, 1080, 'hd')] },
+      { id: 2, width: 1080, height: 1920, duration: 6, url: 'https://www.pexels.com/video/2/', user: { name: 'Ana Lens' }, video_files: [file(540, 960, 'sd'), file(1080, 1920, 'hd'), file(2160, 3840, 'uhd')] },
+    ],
+  });
+});
+px.get('/files/clip.mp4', (req, res) => {
+  pexelsSeen.push({ file: req.query.w });
+  res.sendFile(pxClip);
+});
+export function startPexels(port) {
+  pxPort = port;
+  return new Promise((r) => {
+    const s = px.listen(port, () => r(s));
+  });
+}
