@@ -250,7 +250,7 @@ function encodeArgs(outFile, total, crf) {
  * motion:     animate still images (zoom / pan)
  * title:      optional hook text at the top
  */
-export async function renderShort({ scenes, voiceFile, words, musicFile, motion = true, title }) {
+export async function renderShort({ scenes, voiceFile, words, musicFile, motion = true, title, clipSound = true }) {
   if (!scenes.length) throw new StudioError('At least one scene is needed.');
   const plan = scenes.map((s) => ({ ...s }));
 
@@ -311,7 +311,30 @@ export async function renderShort({ scenes, voiceFile, words, musicFile, motion 
       graph += `;[vc]subtitles=${assPath}[vs]`;
       vOut = '[vs]';
     }
-    graph += ';' + audioGraph({ voiceIdx, musicIdx, total });
+    // sound that came with the video scenes (animate_scene effects, Veo audio) plays at its place on the timeline
+    const sceneAudio = [];
+    if (clipSound) {
+      let at = 0;
+      for (const [i, sc] of plan.entries()) {
+        if (sc.kind === 'video' && (await probe(sc.file)).hasAudio) sceneAudio.push({ i, at, seconds: sc.seconds });
+        at += sc.seconds;
+      }
+    }
+    if (sceneAudio.length) {
+      graph += ';' + audioGraph({ voiceIdx, musicIdx, total }).replace(/\[aout\]$/, '[abase]');
+      graph +=
+        ';' +
+        sceneAudio
+          .map(
+            (a, k) =>
+              `[${a.i}:a]aresample=44100,aformat=channel_layouts=stereo,atrim=0:${a.seconds.toFixed(2)},asetpts=PTS-STARTPTS,` +
+              `volume=${voiceIdx !== undefined && voiceFile ? 0.75 : 1},adelay=${Math.round(a.at * 1000)}:all=1[sa${k}]`,
+          )
+          .join(';');
+      graph += `;[abase]${sceneAudio.map((_, k) => `[sa${k}]`).join('')}amix=inputs=${sceneAudio.length + 1}:duration=first:normalize=0,alimiter=limit=0.95[aout]`;
+    } else {
+      graph += ';' + audioGraph({ voiceIdx, musicIdx, total });
+    }
 
     const outFile = path.join(tmp, 'short.mp4');
     args.push('-filter_complex', graph, '-map', vOut, '-map', '[aout]', ...encodeArgs(outFile, total, 22));

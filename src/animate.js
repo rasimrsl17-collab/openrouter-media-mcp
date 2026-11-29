@@ -12,6 +12,7 @@ import os from 'node:os';
 import path from 'node:path';
 import sharp from 'sharp';
 import { W, H, StudioError } from './studio.js';
+import { sceneEvents, muxArgs } from './sfx.js';
 
 const FPS = 30;
 const PAD = 1.15; // the canvas is larger than the frame so the camera can move
@@ -261,7 +262,8 @@ function cameraView(camera, t, dur, shakes) {
  * Renders one animated scene to an mp4 (no audio).
  * characters: [{ file, motion, position, height, start, flip }]
  */
-export async function renderScene({ backgroundFile, characters = [], seconds, camera = 'push_in', impactAt = [], outFile }) {
+export async function renderScene({ backgroundFile, characters = [], seconds, camera = 'push_in', impactAt = [], outFile, sound = true, ground = 'grass' }) {
+  const silentFile = outFile.replace(/\.mp4$/, '') + '.silent.mp4';
   const bg = await sharp(backgroundFile)
     .resize(CW, CH, { fit: 'cover' })
     .removeAlpha()
@@ -296,7 +298,7 @@ export async function renderScene({ backgroundFile, characters = [], seconds, ca
       '-hide_banner', '-loglevel', 'error', '-y',
       '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-s', `${W}x${H}`, '-r', String(FPS), '-i', 'pipe:0',
       '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '21', '-pix_fmt', 'yuv420p', '-movflags', '+faststart',
-      outFile,
+      silentFile,
     ],
     { stdio: ['pipe', 'ignore', 'pipe'] },
   );
@@ -357,8 +359,27 @@ export async function renderScene({ backgroundFile, characters = [], seconds, ca
   } catch (err) {
     ff.stdin.destroy();
     ff.kill('SIGKILL');
+    fs.rmSync(silentFile, { force: true });
     throw err;
   }
+  // sound effects (always an audio track, silent when there is nothing to hear)
+  const events = sound ? sceneEvents({ characters, seconds, impactAt, ground }) : [];
+  try {
+    await runFfmpeg(muxArgs({ videoFile: silentFile, events, seconds, outFile }));
+  } finally {
+    fs.rmSync(silentFile, { force: true });
+  }
+  return { sounds: events.length };
+}
+
+function runFfmpeg(args) {
+  return new Promise((resolve, reject) => {
+    const p = spawn('ffmpeg', args, { stdio: ['ignore', 'ignore', 'pipe'] });
+    let err = '';
+    p.stderr.on('data', (d) => (err = (err + d).slice(-2000)));
+    p.on('error', (e) => reject(new StudioError(`ffmpeg could not start: ${e.message}`)));
+    p.on('close', (code) => (code === 0 ? resolve() : reject(new StudioError(`Adding sound failed (exit ${code}): ${err}`))));
+  });
 }
 
 export function tmpVideo() {

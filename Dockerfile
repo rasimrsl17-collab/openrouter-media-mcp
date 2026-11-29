@@ -12,6 +12,10 @@ COPY package.json package-lock.json ./
 RUN npm ci --omit=dev && npm cache clean --force
 
 COPY src ./src
+COPY assets ./assets
+COPY deploy/fetch-animal-sfx.mjs ./deploy/
+# free CC0 animal sounds (BigSoundBank); a failed download never breaks the build
+RUN node deploy/fetch-animal-sfx.mjs || true
 
 # media files + quota/job state live here; mount a volume
 RUN mkdir -p /data/media /data/state /data/music && chown -R node:node /data

@@ -7,7 +7,7 @@ import path from 'node:path';
 import assert from 'node:assert/strict';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { start, seen, startLitellm, customers, litellmSeen, startPostForMe, pfm, pfmSeen, sttSeen, musicSeen } from './mock-openrouter.js';
 import sharp from 'sharp';
 const sharpMeta = (b) => sharp(b).metadata();
@@ -704,6 +704,8 @@ try {
     fs.writeFileSync(animFile, Buffer.from(await (await fetch(animUrl)).arrayBuffer()));
     const dur = Number(execFileSync('ffprobe', ['-v', 'error', '-show_entries', 'format=duration', '-of', 'csv=p=0', animFile]).toString());
     assert.ok(Math.abs(dur - 2) < 0.15, 'duration ' + dur);
+    const anim2 = spawnSyncMax(animFile);
+    assert.ok(anim2 > -30, 'scene sound effects should be audible, max volume ' + anim2);
     r = await client.callTool({
       name: 'animate_scene',
       arguments: { background_url: base + bgName, seconds: 2, characters: [{ image_url: base + plainName, motion: 'idle' }] },
@@ -711,7 +713,7 @@ try {
     assert.ok(r.isError && /green/.test(r.content[0].text), JSON.stringify(r));
     r = await client.callTool({ name: 'animate_scene', arguments: { background_url: 'https://evil.example/x.png', seconds: 2 } });
     assert.ok(r.isError && /generate_image/.test(r.content[0].text));
-    ok(`animate_scene: green-screen characters animated over a background in ${Date.now() - t0} ms; non-green and foreign images refused`);
+    ok(`animate_scene: green-screen characters animated over a background with sound effects in ${Date.now() - t0} ms; non-green and foreign images refused`);
   }
 
   {
@@ -742,4 +744,10 @@ try {
   mock.close();
   llMock.close();
   znMock.close();
+}
+
+function spawnSyncMax(file) {
+  const r = spawnSync('ffmpeg', ['-hide_banner', '-i', file, '-af', 'volumedetect', '-f', 'null', '-'], { encoding: 'utf8' });
+  const m = /max_volume: (-?[\d.]+) dB/.exec(r.stderr || '');
+  return m ? Number(m[1]) : -999;
 }
