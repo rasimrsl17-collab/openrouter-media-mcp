@@ -707,6 +707,7 @@ try {
               { image_url: base + chName, motion: i % 2 ? 'walk_in_from_left' : 'run_left_to_right', position: 'left', ...(i === 0 ? { step_image_urls: [base + chName, base + chName] } : {}) },
               { image_url: base + chName, motion: i % 3 ? 'jump' : 'talk', position: 'right', flip: true, start: 0.5, ...(i === 0 ? { talk_image_url: base + chName } : {}) },
             ],
+            ...(i === 0 ? { voiceover_url: `http://127.0.0.1:${MCP_PORT}/media/${'a'.repeat(32)}.mp3`, voice_start: 1 } : {}),
           },
         }),
       ),

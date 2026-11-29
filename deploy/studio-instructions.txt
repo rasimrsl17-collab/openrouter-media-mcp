@@ -110,6 +110,9 @@ Use when the user asks for an animated / cartoon / story short, or a "surprising
    image, same prompt + pose): "walking, left leg forward, side view" and "walking, right leg
    forward, side view" (pass both as step_image_urls), and "mouth wide open, talking" (pass as
    talk_image_url). Without these the legs still swing, but the drawings look much better.
+   LIP SYNC: in every scene where a character speaks (motion "talk" with talk_image_url), also
+   pass voiceover_url (the generate_speech link) and voice_start (seconds where this scene starts
+   = sum of the earlier scenes' seconds). The mouth then opens exactly on the spoken syllables.
 4. STYLE for backgrounds (repeat these exact words in EVERY background prompt): "colourful
    painted 3D storybook world with black ink lines, saturated blue sky, soft background blur,
    warm cinematic light, vertical 9:16 composition, no people, no characters, no text, empty

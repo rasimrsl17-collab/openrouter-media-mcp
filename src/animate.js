@@ -349,7 +349,7 @@ function cameraView(camera, t, dur, shakes) {
  * Renders one animated scene to an mp4 (no audio).
  * characters: [{ file, motion, position, height, start, flip }]
  */
-export async function renderScene({ backgroundFile, characters = [], seconds, camera = 'push_in', impactAt = [], outFile }) {
+export async function renderScene({ backgroundFile, characters = [], seconds, camera = 'push_in', impactAt = [], outFile, mouthOpen = null }) {
   const bg = await sharp(backgroundFile)
     .resize(CW, CH, { fit: 'cover' })
     .removeAlpha()
@@ -455,7 +455,7 @@ export async function renderScene({ backgroundFile, characters = [], seconds, ca
               c.legCache.set(variant, src);
             }
           }
-        } else if (ps.talking && c.talkFrame && Math.floor(lt * 7) % 2 === 1) {
+        } else if (ps.talking && c.talkFrame && (mouthOpen ? mouthOpen(t) : Math.floor(lt * 7) % 2 === 1)) {
           src = c.talkFrame;
           variant = 'talk';
         }

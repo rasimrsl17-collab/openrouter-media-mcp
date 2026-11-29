@@ -44,6 +44,7 @@ import { transcribeVoice } from './clips.js';
 import * as social from './social.js';
 import * as longform from './longform.js';
 import { importMedia } from './imports.js';
+import { mouthCues, mouthOpenAt } from './lipsync.js';
 
 const PCM_ONLY_PREFIXES = ['google/gemini', 'heygen/']; // per OpenRouter TTS docs: these return only pcm
 const TERMINAL = new Set(['completed', 'failed', 'cancelled', 'expired']);
@@ -320,9 +321,17 @@ function queueScene(userId, job) {
   entry.done = sceneChain = sceneChain.then(async () => {
     const outFile = animate.tmpVideo();
     try {
+      let mouthOpen = null;
+      if (job.voiceFile) {
+        try {
+          mouthOpen = mouthOpenAt(await mouthCues(job.voiceFile), job.voiceStart || 0);
+        } catch (err) {
+          console.error('[lipsync]', err?.message || err); // the mouth then simply opens and closes in rhythm
+        }
+      }
       await acquire(60 * 60_000);
       try {
-        await animate.renderScene({ ...job, outFile });
+        await animate.renderScene({ ...job, outFile, mouthOpen });
       } finally {
         release();
       }
@@ -1220,6 +1229,12 @@ function buildServer(userId) {
             .max(4)
             .optional()
             .describe('Seconds where a hit / crash happens: the camera shakes'),
+          voiceover_url: z
+            .string()
+            .url()
+            .optional()
+            .describe('Lip sync: the generate_speech link. A character with motion "talk" and a talk_image_url then opens its mouth exactly on the spoken syllables.'),
+          voice_start: z.number().min(0).optional().describe('Seconds into that voiceover where this scene starts (sum of the earlier scenes)'),
           characters: z
             .array(
               z.object({
@@ -1279,6 +1294,11 @@ function buildServer(userId) {
           }
         }
         if (!config.publicBaseUrl) return fail('PUBLIC_BASE_URL is not configured, so the video cannot be used.');
+        let voiceFile;
+        if (args.voiceover_url) {
+          voiceFile = localMediaPath(args.voiceover_url);
+          if (!voiceFile || kindOf(voiceFile) !== 'audio') return fail('voiceover_url must be the audio link from generate_speech (…/media/….mp3).');
+        }
         consumeQuota(userId, 'anim', 1);
         const fileName = queueScene(userId, {
           backgroundFile,
@@ -1286,6 +1306,8 @@ function buildServer(userId) {
           seconds: args.seconds,
           camera: args.camera ?? 'push_in',
           impactAt: args.impact_at ?? [],
+          voiceFile,
+          voiceStart: args.voice_start ?? 0,
         });
         return {
           content: [
