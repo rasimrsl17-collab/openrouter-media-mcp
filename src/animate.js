@@ -53,6 +53,45 @@ export async function keyCharacter(file) {
     .raw()
     .toBuffer({ resolveWithObject: true });
   const { width, height } = info;
+  const n = width * height;
+  // 1. the background colour = median of the border pixels; it must be (mostly) one flat colour
+  const border = [];
+  for (let x = 0; x < width; x++) border.push(x, (height - 1) * width + x);
+  for (let y = 1; y < height - 1; y++) border.push(y * width, y * width + width - 1);
+  const med = (c) => {
+    const v = border.map((p) => data[p * 4 + c]).sort((a, b) => a - b);
+    return v[v.length >> 1];
+  };
+  const bg = [med(0), med(1), med(2)];
+  const dist = (p) => {
+    const i = p * 4;
+    const dr = data[i] - bg[0];
+    const dg = data[i + 1] - bg[1];
+    const db = data[i + 2] - bg[2];
+    return Math.sqrt(dr * dr + dg * dg + db * db);
+  };
+  const flat = border.filter((p) => dist(p) < 55).length / border.length;
+  if (flat < 0.6) {
+    throw new StudioError(
+      'A character image has no plain background. Generate each character alone, full body, with nothing else in the picture, on a plain flat bright green (#00FF00) background.',
+    );
+  }
+  const greenBg = bg[1] - Math.max(bg[0], bg[2]) > 40;
+  // 2. flood fill from the edges through background-coloured pixels (so a green tail or a white shirt stays)
+  const T = 70;
+  const state = new Uint8Array(n); // 1 = background
+  const stack = [];
+  for (const p of border) if (!state[p] && dist(p) < T) { state[p] = 1; stack.push(p); }
+  while (stack.length) {
+    const p = stack.pop();
+    const x = p % width;
+    const y = (p - x) / width;
+    const nb = [x > 0 ? p - 1 : -1, x < width - 1 ? p + 1 : -1, y > 0 ? p - width : -1, y < height - 1 ? p + width : -1];
+    for (const q of nb) if (q >= 0 && !state[q] && dist(q) < T) { state[q] = 1; stack.push(q); }
+  }
+  // enclosed holes (between arm and body) are removed only when they are almost exactly the green key colour
+  if (greenBg) for (let p = 0; p < n; p++) if (!state[p] && dist(p) < 30) state[p] = 1;
+  // 3. alpha, soft edge, green spill removal
   let keyed = 0;
   let minX = width;
   let minY = height;
@@ -60,21 +99,20 @@ export async function keyCharacter(file) {
   let maxY = -1;
   for (let y = 0; y < height; y++) {
     for (let x = 0; x < width; x++) {
-      const i = (y * width + x) * 4;
-      const r = data[i];
-      const g = data[i + 1];
-      const b = data[i + 2];
-      const d = g - Math.max(r, b);
-      let a = data[i + 3];
-      if (d > 10) {
-        // green: the stronger the green, the more transparent; remove green spill on edges
-        const k = clamp((d - 28) / 50, 0, 1);
-        a = Math.round(a * (1 - k));
-        data[i + 1] = Math.max(r, b);
-        if (k > 0.5) keyed++;
+      const p = y * width + x;
+      const i = p * 4;
+      if (state[p]) {
+        data[i + 3] = 0;
+        keyed++;
+        continue;
       }
-      data[i + 3] = a;
-      if (a > 24) {
+      const edge =
+        (x > 0 && state[p - 1]) || (x < width - 1 && state[p + 1]) || (y > 0 && state[p - width]) || (y < height - 1 && state[p + width]);
+      if (edge) {
+        data[i + 3] = Math.round(data[i + 3] * clamp((dist(p) - 40) / 70, 0.35, 1));
+        if (greenBg) data[i + 1] = Math.min(data[i + 1], Math.max(data[i], data[i + 2]) + 10);
+      }
+      if (data[i + 3] > 24) {
         if (x < minX) minX = x;
         if (x > maxX) maxX = x;
         if (y < minY) minY = y;
@@ -82,12 +120,12 @@ export async function keyCharacter(file) {
       }
     }
   }
-  if (keyed < width * height * 0.12) {
+  if (keyed < n * 0.12) {
     throw new StudioError(
-      'A character image has no flat green background. Generate each character alone, full body, on a plain bright green (#00FF00) background.',
+      'A character image has no plain background around the character. Generate each character alone, full body, small enough to leave space around it, on a plain flat bright green (#00FF00) background.',
     );
   }
-  if (maxX < minX || maxY < minY) throw new StudioError('A character image is empty after removing the green background.');
+  if (maxX < minX || maxY < minY) throw new StudioError('A character image is empty after removing the background.');
   const w = maxX - minX + 1;
   const h = maxY - minY + 1;
   const out = Buffer.alloc(w * h * 4);

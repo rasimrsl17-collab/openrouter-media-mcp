@@ -1103,8 +1103,8 @@ function buildServer(userId) {
           'background are cut out and animated as cartoon cards over a background image, with a contact shadow and a moving ' +
           'camera. Make the background first with generate_image (aspect_ratio 9:16, the place only, NO characters, empty ' +
           'ground in the lower third). Make each character separately with generate_image: one character, full body, standing, ' +
-          'side or three-quarter view, on a plain flat bright green (#00FF00) background, no green on the character, no ' +
-          'shadow, no ground. Reuse the same character image in every scene. Returns an mp4 link to use as a scene in ' +
+          'side or three-quarter view, centred with empty space around it, on a plain flat bright green (#00FF00) background ' +
+          '(white also works), no scenery, no shadow, no ground; green parts on the character are kept. Reuse the same character image in every scene. Returns an mp4 link to use as a scene in ' +
           'assemble_short. Motions: ' + animate.MOTIONS.join(', ') + '. Sound effects are added automatically (footsteps, whoosh, ' +
           'jump, fall, hits at impact_at, animal sounds via characters[].animal) and kept by assemble_short under the voice and music.',
         inputSchema: {

@@ -682,7 +682,18 @@ try {
     await sharp({ create: { width: 576, height: 1024, channels: 3, background: '#5a8fd8' } }).png().toFile(path.join(mdir, bgName));
     const figure = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="400" height="400"><rect width="400" height="400" fill="#00ff00"/><ellipse cx="200" cy="120" rx="60" ry="70" fill="#ffe0c0" stroke="#222" stroke-width="8"/><rect x="160" y="190" width="80" height="170" fill="#c33" stroke="#222" stroke-width="8"/></svg>');
     await sharp(figure).png().toFile(path.join(mdir, chName));
-    await sharp({ create: { width: 400, height: 400, channels: 3, background: '#996633' } }).png().toFile(path.join(mdir, plainName));
+    // a busy photo-like picture (no plain background) is refused; a character on WHITE works too
+    await sharp(Buffer.from(Array.from({ length: 400 * 400 * 3 }, () => Math.floor(Math.random() * 256))), { raw: { width: 400, height: 400, channels: 3 } })
+      .png()
+      .toFile(path.join(mdir, plainName));
+    const whiteName = 'd'.repeat(32) + '.png';
+    await sharp(Buffer.from(figure.toString().replace('#00ff00', '#ffffff').replace('#ffe0c0', '#f0c090'))).png().toFile(path.join(mdir, whiteName));
+    const greenTail = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="400" height="400"><rect width="400" height="400" fill="#00ff00"/><rect x="150" y="100" width="100" height="250" fill="#c33" stroke="#222" stroke-width="8"/><rect x="250" y="120" width="60" height="40" fill="#1a7a2a" stroke="#222" stroke-width="6"/></svg>');
+    const { keyCharacter } = await import('../src/animate.js');
+    const gt = path.join(tmp, 'greentail.png');
+    await sharp(greenTail).png().toFile(gt);
+    const kc = await keyCharacter(gt);
+    assert.ok(kc.width > 150, 'dark green feathers next to the body must be kept, width ' + kc.width);
     const base = `http://127.0.0.1:${MCP_PORT}/media/`;
     const t0 = Date.now();
     r = await client.callTool({
@@ -710,10 +721,15 @@ try {
       name: 'animate_scene',
       arguments: { background_url: base + bgName, seconds: 2, characters: [{ image_url: base + plainName, motion: 'idle' }] },
     });
-    assert.ok(r.isError && /green/.test(r.content[0].text), JSON.stringify(r));
+    assert.ok(r.isError && /plain/.test(r.content[0].text), JSON.stringify(r));
+    r = await client.callTool({
+      name: 'animate_scene',
+      arguments: { background_url: base + bgName, seconds: 1, sound: false, characters: [{ image_url: base + whiteName, motion: 'idle' }] },
+    });
+    assert.ok(!r.isError, 'white background should work: ' + JSON.stringify(r));
     r = await client.callTool({ name: 'animate_scene', arguments: { background_url: 'https://evil.example/x.png', seconds: 2 } });
     assert.ok(r.isError && /generate_image/.test(r.content[0].text));
-    ok(`animate_scene: green-screen characters animated over a background with sound effects in ${Date.now() - t0} ms; non-green and foreign images refused`);
+    ok(`animate_scene: green-screen characters animated over a background with sound effects in ${Date.now() - t0} ms; white backgrounds and green feathers handled; busy and foreign images refused`);
   }
 
   {

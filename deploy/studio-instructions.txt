@@ -99,8 +99,12 @@ Use when the user asks for an animated / cartoon / story short, or a "surprising
    person's likeness). For EACH character call generate_image ONCE (aspect_ratio "1:1"):
    "<character description>, full body, standing, three-quarter view, 2D flat cartoon,
    bean-shaped head, stick limbs, thick dark plum ink outline, on a plain flat bright green
-   (#00FF00) background, no shadow, no ground, nothing else in the picture". The character must
-   not wear or hold anything green. Reuse these SAME character images in every scene.
+   (#00FF00) background, one single character centred with empty green space around it, not
+   touching the edges, no scenery, no shadow, no ground, nothing else in the picture". Animals
+   too: one animal per image, never a group. Reuse these SAME character images in every scene.
+   If animate_scene says a character has no plain background, make THAT character image again
+   once with the exact words above (stronger: "isolated sticker on solid #00FF00") and retry -
+   never give up and never skip the animation.
 4. STYLE for backgrounds (repeat these exact words in EVERY background prompt): "colourful
    painted 3D storybook world with black ink lines, saturated blue sky, soft background blur,
    warm cinematic light, vertical 9:16 composition, no people, no characters, no text, empty
