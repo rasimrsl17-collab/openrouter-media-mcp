@@ -208,6 +208,72 @@ with open(path, "r+", encoding="utf-8") as f:
     f.truncate()
 print("nginx-ə /mcp-media/media/ əlavə edildi")
 PY
+# the left side panel (Agent Builder etc.) starts CLOSED on every page load; users open it themselves.
+# A tiny script is added to the HTML page; only HTML responses are fetched uncompressed so nginx can add it.
+python3 - "$NGINX_CONF" <<'PY'
+import re, sys
+path = sys.argv[1]
+text = open(path, encoding="utf-8").read()
+MARK = "velorafy-sidebar-closed"
+if MARK in text:
+    print("sidebar skripti artıq var — keçildi")
+    sys.exit(0)
+
+def block_end(t, open_idx):
+    depth = 0
+    for i in range(open_idx, len(t)):
+        if t[i] == "{": depth += 1
+        elif t[i] == "}":
+            depth -= 1
+            if depth == 0: return i
+    return -1
+
+def server_headers(t, pos):
+    # proxy_set_header lines written directly in the server block that contains pos
+    for m in re.finditer(r"^[ \t]*server\s*\{", t, re.M):
+        o = t.index("{", m.start()); e = block_end(t, o)
+        if o < pos < e:
+            out, depth = [], 0
+            for line in t[o + 1:e].split("\n"):
+                if depth == 0 and re.match(r"\s*proxy_set_header\s", line): out.append(line.strip())
+                depth += line.count("{") - line.count("}")
+            return out
+    return []
+
+changed = 0
+for m in reversed(list(re.finditer(r"^([ \t]*)location / \{", text, re.M))):
+    o = text.index("{", m.start()); e = block_end(text, o)
+    body = text[o + 1:e]
+    if "proxy_pass" not in body:
+        continue
+    ind = m.group(1) + "    "
+    lines = ["# " + MARK + ": side panel starts closed, users open it themselves"]
+    if not re.search(r"^\s*proxy_set_header\s", body, re.M):
+        # a proxy_set_header here would drop the server-level ones, so carry them over
+        lines += [h for h in server_headers(text, m.start()) if "accept-encoding" not in h.lower()]
+    lines += [
+        "proxy_set_header Accept-Encoding $velorafy_ae;",
+        "sub_filter '</head>' '<script>try{localStorage.setItem(\"unifiedSidebarExpanded\",\"false\")}catch(e){}</script></head>';",
+        "sub_filter_once on;",
+    ]
+    ins = "\n" + "\n".join(ind + l for l in lines)
+    text = text[:o + 1] + ins + text[o + 1:]
+    changed += 1
+if not changed:
+    print("XƏBƏRDARLIQ: proxy_pass olan 'location /' tapılmadı — sidebar skripti əlavə edilmədi")
+    sys.exit(0)
+# HTML pages come uncompressed from LibreChat (so sub_filter can edit them); everything else stays compressed
+text = (
+    "# " + MARK + "\n"
+    "map $http_accept $velorafy_ae {\n"
+    "    default $http_accept_encoding;\n"
+    "    ~*text/html \"\";\n"
+    "}\n\n" + text
+)
+with open(path, "r+", encoding="utf-8") as f:
+    f.seek(0); f.write(text); f.truncate()
+print(f"sidebar skripti əlavə edildi ({changed} location)")
+PY
 if ! docker exec "$NGINX_CONTAINER" nginx -t; then
   restore_nginx; exit 1
 fi
