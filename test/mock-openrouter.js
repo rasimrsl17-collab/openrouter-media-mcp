@@ -25,6 +25,10 @@ const bigPng = await sharp({
 app.post('/images', async (req, res) => {
   if (req.body.prompt.includes('SLOW')) await new Promise((r) => setTimeout(r, 8000));
   if (req.body.model === 'bad/model') return res.status(400).json({ error: { message: 'Unsupported aspect_ratio', code: 400 } });
+  // reference pictures: the first model refuses them; with NOREF in the prompt every model does
+  if (req.body.input_references && (req.body.model === 'google/gemini-3.1-flash-image' || req.body.prompt.includes('NOREF'))) {
+    return res.status(400).json({ error: { message: 'This model does not support input references', code: 400 } });
+  }
   const buf = req.body.prompt.includes('BIG') ? bigPng : png;
   const n = req.body.n ?? 1;
   res.json({

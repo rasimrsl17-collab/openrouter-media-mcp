@@ -117,13 +117,41 @@ function quotaError(kind, q) {
   );
 }
 
+/**
+ * The model to use. A model that is not enabled here is never sent to OpenRouter: the closest
+ * enabled one is used instead (same family name if possible, else the default), with a note.
+ */
 function pickModel(requested, allowed, kind) {
   if (!allowed.length) return { error: `No ${kind} models are enabled on this server.` };
-  if (!requested) return { model: allowed[0] };
-  if (!allowed.includes(requested)) {
-    return { error: `Model "${requested}" is not allowed. Allowed ${kind} models: ${allowed.join(', ')}` };
+  if (!requested) return { model: allowed[0], note: '' };
+  if (allowed.includes(requested)) return { model: requested, note: '' };
+  const words = String(requested)
+    .toLowerCase()
+    .split(/[^a-z0-9]+/)
+    .filter((w) => w.length >= 3 && !/^(v\d+|\d+|pro|lite|mini|flash|preview|image|video|model)$/.test(w));
+  const score = (id) => words.filter((w) => id.toLowerCase().includes(w)).length;
+  const best = [...allowed].sort((a, b) => score(b) - score(a))[0];
+  const model = score(best) > 0 ? best : allowed[0];
+  return { model, note: ` (model "${requested}" is not available here, so ${model} was used; available ${kind} models: ${allowed.join(', ')})` };
+}
+
+// image models that probably accept reference pictures (from OpenRouter's model list, cached 1h)
+let imageCapsCache = { at: 0, byId: new Map() };
+async function imageModelTakesReferences(id) {
+  try {
+    if (Date.now() - imageCapsCache.at > 3600_000) {
+      const all = await or.listImageModels();
+      imageCapsCache = { at: Date.now(), byId: new Map(all.map((x) => [x.id, x])) };
+    }
+  } catch {
+    return null;
   }
-  return { model: requested };
+  const m = imageCapsCache.byId.get(id);
+  if (!m) return null;
+  const j = JSON.stringify(m).toLowerCase();
+  if (/input_references|reference_image|image_input|"input_modalities":\[[^\]]*"image"|max_input_images/.test(j)) return true;
+  if (/"input_modalities":\["text"\]/.test(j)) return false;
+  return null; // unknown
 }
 
 function orError(err) {
@@ -420,6 +448,7 @@ function buildServer(userId) {
       async (args) => {
         const m = pickModel(args.model, config.imageModels, 'image');
         if (m.error) return fail(m.error);
+        let modelNote = m.note;
         const n = Math.min(args.n ?? 1, config.maxImagesPerCall);
         const q = checkQuota(userId, 'image', n);
         if (!q.ok) return quotaError('image', q);
@@ -434,12 +463,37 @@ function buildServer(userId) {
           body.input_references = args.reference_image_urls.map((url) => ({ type: 'image_url', image_url: { url } }));
         }
 
-        let json;
-        try {
-          json = await or.generateImages(body);
-        } catch (err) {
-          return orError(err);
+        // with reference pictures: try models that take them first; if a model refuses them, try the
+        // next enabled model, and as a last resort draw from the description alone
+        const order = [m.model, ...config.imageModels.filter((x) => x !== m.model)];
+        if (body.input_references) {
+          const caps = await Promise.all(order.map((x) => imageModelTakesReferences(x)));
+          const rank = (i) => (caps[i] === true ? 0 : caps[i] === null ? 1 : 2);
+          order.splice(0, order.length, ...order.map((x, i) => [x, i]).sort((a, b) => rank(a[1]) - rank(b[1]) || a[1] - b[1]).map((x) => x[0]));
         }
+        let json;
+        let lastErr;
+        for (const [i, model] of (body.input_references ? order : [m.model]).entries()) {
+          try {
+            json = await or.generateImages({ ...body, model });
+            if (model !== m.model) modelNote += ` (${model} was used because it accepts reference pictures)`;
+            m.model = model;
+            break;
+          } catch (err) {
+            lastErr = err;
+            if (!(err instanceof or.OpenRouterError) || err.status !== 400 || i === order.length - 1) break;
+          }
+        }
+        if (!json && body.input_references && lastErr instanceof or.OpenRouterError && lastErr.status === 400) {
+          const { input_references: _r, ...plain } = body;
+          try {
+            json = await or.generateImages({ ...plain, model: m.model });
+            modelNote += ' (no enabled image model accepted the reference pictures, so this was drawn from the description only: repeat the full character description in every prompt)';
+          } catch (err) {
+            return orError(err);
+          }
+        }
+        if (!json) return orError(lastErr);
 
         const items = Array.isArray(json?.data) ? json.data : [];
         const content = [];
@@ -477,7 +531,7 @@ function buildServer(userId) {
         logUsage({ kind: 'image', userId, model: m.model, count: made, cost: json?.usage?.cost ?? null, charged: imgCharged });
         content.unshift(
           text(
-            `Generated ${made} image(s) with ${m.model}.` +
+            `Generated ${made} image(s) with ${m.model}${modelNote}.` +
               (visible.length ? imageShowText(useMarker, visible.length) : WORKING) +
               (links.length ? ` Full-resolution link(s), use these exact links (complete, with the extension) in other tools: ${links.join(' , ')}` : ''),
           ),
@@ -530,6 +584,18 @@ function buildServer(userId) {
         let caps;
         try {
           caps = await videoCaps(m.model);
+          // a first frame was given but this model cannot take one: use an enabled model that can
+          if (args.first_frame_image_url && caps?.supported_frame_images && !caps.supported_frame_images.includes('first_frame')) {
+            for (const alt of config.videoModels) {
+              const c = await videoCaps(alt);
+              if (c?.supported_frame_images?.includes('first_frame')) {
+                m.note += ` (${alt} was used because ${m.model} cannot start from a picture)`;
+                m.model = alt;
+                caps = c;
+                break;
+              }
+            }
+          }
         } catch (err) {
           return orError(err);
         }
@@ -625,7 +691,7 @@ function buildServer(userId) {
           return {
             content: [
               text(
-                `Video job started (job_id: ${jobId}). Start the other clips you need now, then call check_video_status ` +
+                `Video job started with ${m.model}${m.note} (job_id: ${jobId}). Start the other clips you need now, then call check_video_status ` +
                   `with each job_id to collect the finished videos.${AUTO}`,
               ),
             ],
@@ -634,7 +700,9 @@ function buildServer(userId) {
 
         try {
           const job = await pollVideo(jobId, config.videoMaxWaitSeconds, extra?.signal);
-          return await videoOutcome(jobId, job);
+          const out = await videoOutcome(jobId, job);
+          if (m.note && Array.isArray(out?.content)) out.content.unshift(text(`Model note:${m.note}`));
+          return out;
         } catch (err) {
           return orError(err);
         }
@@ -709,7 +777,7 @@ function buildServer(userId) {
         if (args.speed) body.speed = args.speed;
 
         let audio;
-        let voiceNote = '';
+        let voiceNote = m.note || '';
         // Fix what the model rejects and retry: unsupported options (speed, instructions) are
         // dropped, an unknown voice is replaced with one the model really has.
         let req = { ...body };

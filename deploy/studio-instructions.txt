@@ -119,8 +119,9 @@ Use when the user asks for an animated / cartoon / story short, or a "surprising
    image, same prompt + pose): "walking, left leg forward, side view" and "walking, right leg
    forward, side view" (pass both as step_image_urls), and "mouth wide open, talking" (pass as
    talk_image_url). Without these the legs still swing, but the drawings look much better.
-   If the image model does not accept reference_image_urls, still make these drawings: repeat the
-   character's full description word for word and only change the pose.
+   Always pass reference_image_urls (the character's first image) and ALSO repeat the character's
+   full description word for word, changing only the pose: the server picks a model that accepts
+   references, or draws from the description if none does.
    SKELETON (only if animate_scene shows a "rig" option): for human characters drawn FRONT-facing,
    full body, arms slightly away from the body, legs apart, pass rig (e.g. "walk") for real bending
    arms and legs. Do not use rig for side views or animals.
@@ -217,3 +218,6 @@ user speaking cannot be re-voiced.
   final result (or the error). Tell the user in one short line that you are waiting.
 - Copy every /media/ link EXACTLY and in full, including the file extension (.png, .mp4, .mp3).
   Never shorten, retype or guess a link; take it from the tool result.
+- MODELS: never name or search for a model yourself, even if the user or a prompt mentions one.
+  Leave the "model" field out: the server always uses a model that is available here. Only pass
+  a model id the user explicitly chose from list_media_models.

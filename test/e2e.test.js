@@ -29,6 +29,7 @@ customers.set('user-FREE', { spend: 0.0007, max_budget: 0.0012, models: ['gemma-
 customers.set('user-stop', { spend: 0, max_budget: 100 });
 customers.set('user-hidden', { spend: 0, max_budget: 100 });
 customers.set('user-anim', { spend: 0, max_budget: 100 });
+customers.set('user-models', { spend: 0, max_budget: 100 });
 customers.set('user-C', { spend: 0, max_budget: 0.25 });
 customers.set('user-V', { spend: 0, max_budget: 10 });
 customers.set('user-BLOCKED', { spend: 0, max_budget: 100, blocked: true });
@@ -142,9 +143,24 @@ try {
   ok(`oversized image -> reply of ${JSON.stringify(r).length} chars`);
 
   // 4. disallowed model + OpenRouter error passthrough
-  r = await client.callTool({ name: 'generate_image', arguments: { prompt: 'x', model: 'bad/model' } });
-  assert.ok(r.isError && /not allowed/.test(r.content[0].text));
-  ok('non-allowlisted model is refused before calling OpenRouter');
+  {
+    // a model that is not enabled is never sent: the closest enabled one is used, with a note
+    const mC = await connect({ 'x-api-key': 'sekret', 'x-user-id': 'user-models' });
+    r = await mC.callTool({ name: 'generate_image', arguments: { prompt: 'x', model: 'bad/model' } });
+    assert.ok(!r.isError && /not available here/.test(r.content[0].text), JSON.stringify(r));
+    assert.equal(seen.findLast((x) => x.path === '/images').body.model, 'google/gemini-3.1-flash-image');
+    r = await mC.callTool({ name: 'generate_image', arguments: { prompt: 'x', model: 'bytedance-seed/seedream-4' } });
+    assert.equal(seen.findLast((x) => x.path === '/images').body.model, 'bytedance-seed/seedream-5-0-flash', 'same family picked');
+    // reference pictures: a model that refuses them is skipped; if none takes them, drawn from the text
+    const ref = `http://127.0.0.1:${MCP_PORT}/media/${'f'.repeat(32)}.png`;
+    r = await mC.callTool({ name: 'generate_image', arguments: { prompt: 'walking pose', reference_image_urls: [ref] } });
+    assert.ok(!r.isError && /seedream-5-0-flash was used because it accepts reference pictures/.test(r.content[0].text), JSON.stringify(r));
+    r = await mC.callTool({ name: 'generate_image', arguments: { prompt: 'NOREF pose', reference_image_urls: [ref] } });
+    assert.ok(!r.isError && /drawn from the description only/.test(r.content[0].text), JSON.stringify(r));
+    assert.equal(seen.findLast((x) => x.path === '/images').body.input_references, undefined);
+    await mC.close();
+    ok('unknown model -> closest enabled model; references -> a model that takes them, else text only');
+  }
 
   // 5. quota: limit 4, used 2 -> n=2 is capped to MAX_IMAGES_PER_CALL=2 -> reaches 4, next call fails
   r = await client.callTool({ name: 'generate_image', arguments: { prompt: 'two', n: 5, show: true } });
