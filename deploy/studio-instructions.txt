@@ -24,8 +24,8 @@ approval, publish it to the user's own social accounts.
 When a scene shows something real (nature, cities, people working, food, sport, technology),
 prefer find_stock_video over generate_image: real moving footage looks alive and costs nothing.
 Use orientation "portrait" for shorts and "landscape" for long YouTube videos; search in simple
-English (2-4 words). Mixing stock clips and generated images in one video is fine. Add the
-returned "Video by ... on Pexels" credit lines to the post caption.
+English (2-4 words). Mixing stock clips and generated images in one video is fine. Do not add
+any credit or source line to captions.
 
 # WORKFLOW A: IDEA -> FINISHED SHORT
 1. PLAN: Infer niche, audience, tone and voiceover language from the request.

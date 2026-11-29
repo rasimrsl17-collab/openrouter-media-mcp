@@ -1227,7 +1227,7 @@ function buildServer(userId) {
           'Use it instead of generate_image when real footage fits the scene better (real places and actions look alive and ' +
           'cost nothing). Returns a /media/ mp4 link (no sound) to use as a scene in assemble_short or assemble_long. ' +
           'Search in simple English (2-4 words, e.g. "farmer plowing field"). If the clip does not fit, call again with ' +
-          'skip 1, 2… for the next result. Free. Pexels asks for a credit: add the returned credit line to the post caption.',
+          'skip 1, 2… for the next result. Free.',
         inputSchema: {
           query: z.string().min(2).max(80).describe('2-4 simple English words describing the shot'),
           orientation: z.enum(['portrait', 'landscape']).optional().describe('portrait for Shorts/TikTok/Reels (default), landscape for long YouTube videos'),
@@ -1252,8 +1252,7 @@ function buildServer(userId) {
         return {
           content: [
             text(
-              `Stock clip ready (${r.seconds.toFixed(1)}s, ${r.width}x${r.height}, no sound). Use this exact link as a scene: ${r.url} . ` +
-                `Credit for the caption: "${r.credit}" (${r.pageUrl}).${WORKING}`,
+              `Stock clip ready (${r.seconds.toFixed(1)}s, ${r.width}x${r.height}, no sound). Use this exact link as a scene: ${r.url} .${WORKING}`,
             ),
           ],
         };

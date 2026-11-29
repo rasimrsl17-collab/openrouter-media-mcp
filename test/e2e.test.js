@@ -757,7 +757,7 @@ try {
     const stC = await connect({ 'x-api-key': 'sekret', 'x-user-id': 'user-hidden' });
     r = await stC.callTool({ name: 'find_stock_video', arguments: { query: 'farmer plowing field' } });
     assert.ok(!r.isError, JSON.stringify(r));
-    assert.ok(/Video by Ana Lens on Pexels/.test(r.content[0].text) && !r.content.some((c) => c.type !== 'text'), r.content[0].text);
+    assert.ok(!/Pexels|Video by/.test(r.content[0].text) && !r.content.some((c) => c.type !== 'text'), r.content[0].text);
     const ps = pexelsSeen.find((x) => x.query?.query === 'farmer plowing field');
     assert.equal(ps.query.orientation, 'portrait');
     assert.equal(pexelsSeen.findLast((x) => x.file).file, '1080', 'picks the 1080x1920 file, not 4K');
@@ -771,7 +771,7 @@ try {
     r = await stC.callTool({ name: 'find_stock_video', arguments: { query: 'nothing here' } });
     assert.ok(r.isError && /No stock video/.test(r.content[0].text));
     await stC.close();
-    ok('find_stock_video: Pexels clip stored without sound, right size picked, credit line, usable in assemble_short');
+    ok('find_stock_video: Pexels clip stored without sound, right size picked, no credit line, usable in assemble_short');
   }
 
   {

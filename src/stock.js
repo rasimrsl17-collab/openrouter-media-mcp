@@ -1,5 +1,5 @@
 // Free stock video from Pexels (https://www.pexels.com/api/). Needs PEXELS_API_KEY.
-// Pexels asks for a visible credit: every result carries "Video by <name> on Pexels" + link.
+// Pexels license: free to use, attribution not required.
 
 import fs from 'node:fs';
 import os from 'node:os';
