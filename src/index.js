@@ -1260,6 +1260,114 @@ function buildServer(userId) {
     );
   }
 
+  const animateSceneSchema = {
+      background_url: z.string().url().describe('/media/ link of the background image (9:16, no characters)'),
+      seconds: z.number().min(1).max(10).describe('Scene length in seconds (match the voiceover words of this beat)'),
+      camera: z.enum(animate.CAMERAS).optional().describe('Camera move (default push_in)'),
+      impact_at: z
+        .array(z.number().min(0).max(10))
+        .max(4)
+        .optional()
+        .describe('Seconds where a hit / crash happens: the camera shakes'),
+      voiceover_url: z
+        .string()
+        .url()
+        .optional()
+        .describe('Lip sync: the generate_speech link. A character with motion "talk" and a talk_image_url then opens its mouth exactly on the spoken syllables.'),
+      voice_start: z.number().min(0).optional().describe('Seconds into that voiceover where this scene starts (sum of the earlier scenes)'),
+      characters: z
+        .array(
+          z.object({
+            image_url: z.string().url().describe('/media/ link of the character on a green background'),
+            motion: z.enum(animate.MOTIONS).describe('What the character does'),
+            position: z.enum(['left', 'center', 'right']).optional().describe('Where it stands / arrives (default center)'),
+            height: z.number().min(0.15).max(0.85).optional().describe('Height as a fraction of the frame (default 0.42; far away ~0.25, close-up ~0.7)'),
+            start: z.number().min(0).max(9).optional().describe('Seconds before it appears (default 0)'),
+            flip: z.boolean().optional().describe('Mirror it, e.g. to face the direction it walks'),
+            step_image_urls: z
+              .array(z.string().url())
+              .max(3)
+              .optional()
+              .describe('Optional: 2 extra drawings of the SAME character mid-step (left leg forward, right leg forward), same green background. Walking/running then flips between them like a real cartoon. Without them the legs still swing.'),
+            // --- rig service ---
+            ...(config.rigServiceUrl
+              ? {
+                  rig: z
+                    .enum(animate.RIG_MOTIONS)
+                    .optional()
+                    .describe('Skeleton animation: arms, legs and body really bend (walk, wave, jump, dab, jumping_jacks, dance). Needs a FRONT-facing full-body character with arms a little away from the body and legs apart. Combine with motion for moving across the screen (e.g. rig walk + walk_in_from_left).'),
+                }
+              : {}),
+            talk_image_url: z
+              .string()
+              .url()
+              .optional()
+              .describe('Optional: the SAME character with the mouth open; with motion "talk" the mouth then opens and closes.'),
+          }),
+        )
+        .max(3)
+        .optional(),
+  };
+  async function queueAnimatedScene(args) {
+    const q = checkQuota(userId, 'anim', 1);
+    if (!q.ok) return quotaError('animated scene', q);
+    const backgroundFile = localMediaPath(args.background_url);
+    if (!backgroundFile || kindOf(backgroundFile) !== 'image') {
+      return fail('background_url must be an image link created by generate_image (…/media/…).');
+    }
+    const characters = [];
+    for (const c of args.characters ?? []) {
+      const file = localMediaPath(c.image_url);
+      if (!file || kindOf(file) !== 'image') return fail('Each character image_url must be an image link created by generate_image (…/media/…).');
+      const stepFiles = [];
+      for (const u of c.step_image_urls ?? []) {
+        const f = localMediaPath(u);
+        if (!f || kindOf(f) !== 'image') return fail('Each step_image_urls entry must be an image link created by generate_image (…/media/…).');
+        stepFiles.push(f);
+      }
+      let talkFile;
+      if (c.talk_image_url) {
+        talkFile = localMediaPath(c.talk_image_url);
+        if (!talkFile || kindOf(talkFile) !== 'image') return fail('talk_image_url must be an image link created by generate_image (…/media/…).');
+      }
+      characters.push({ ...c, file, stepFiles, talkFile });
+    }
+    // check every character now so a bad picture is reported at once, not at assembly time
+    for (const c of characters) {
+      try {
+        for (const f of [c.file, ...c.stepFiles, ...(c.talkFile ? [c.talkFile] : [])]) await animate.keyCharacter(f);
+      } catch (err) {
+        if (err instanceof StudioError) return fail(err.message);
+        return fail(`Could not read a character image: ${err?.message || err}`);
+      }
+    }
+    if (!config.publicBaseUrl) return fail('PUBLIC_BASE_URL is not configured, so the video cannot be used.');
+    let voiceFile;
+    if (args.voiceover_url) {
+      voiceFile = localMediaPath(args.voiceover_url);
+      if (!voiceFile || kindOf(voiceFile) !== 'audio') return fail('voiceover_url must be the audio link from generate_speech (…/media/….mp3).');
+    }
+    consumeQuota(userId, 'anim', 1);
+    const fileName = queueScene(userId, {
+      backgroundFile,
+      characters,
+      seconds: args.seconds,
+      camera: args.camera ?? 'push_in',
+      impactAt: args.impact_at ?? [],
+      voiceFile,
+      voiceStart: args.voice_start ?? 0,
+    });
+    return {
+      content: [
+        text(
+          `Scene queued (${args.seconds}s, 1080x1920, no sound); it renders in the background. Use this exact link as this ` +
+            `scene in assemble_short (it waits for the scene to finish): ${config.publicBaseUrl}/media/${fileName} . ` +
+            'Queue all the other scenes now, then call assemble_short.',
+        ),
+      ],
+    };
+  }
+
   // ----- Creator Studio: cutout animation (no video model) -----
   if (config.limitAnimationsPerDay > 0) {
     server.registerTool(
@@ -1274,110 +1382,40 @@ function buildServer(userId) {
           'side or three-quarter view, on a plain flat bright green (#00FF00) background, no green on the character, no ' +
           'shadow, no ground. Reuse the same character image in every scene. Returns an mp4 link to use as a scene in ' +
           'assemble_short. Motions: ' + animate.MOTIONS.join(', ') + '.',
+        inputSchema: animateSceneSchema,
+      },
+      async (args) => queueAnimatedScene(args),
+    );
+
+    // all scenes of a story in ONE call: fewer agent steps (LibreChat stops an agent after its step limit)
+    server.registerTool(
+      'animate_scenes',
+      {
+        title: 'Animate all scenes at once',
+        description:
+          'Same as animate_scene, but for ALL scenes of a story in one call (preferred: saves agent steps). Each item has ' +
+          'exactly the animate_scene fields. Returns one mp4 link per scene, in order, to pass to assemble_short.',
         inputSchema: {
-          background_url: z.string().url().describe('/media/ link of the background image (9:16, no characters)'),
-          seconds: z.number().min(1).max(10).describe('Scene length in seconds (match the voiceover words of this beat)'),
-          camera: z.enum(animate.CAMERAS).optional().describe('Camera move (default push_in)'),
-          impact_at: z
-            .array(z.number().min(0).max(10))
-            .max(4)
-            .optional()
-            .describe('Seconds where a hit / crash happens: the camera shakes'),
-          voiceover_url: z
-            .string()
-            .url()
-            .optional()
-            .describe('Lip sync: the generate_speech link. A character with motion "talk" and a talk_image_url then opens its mouth exactly on the spoken syllables.'),
-          voice_start: z.number().min(0).optional().describe('Seconds into that voiceover where this scene starts (sum of the earlier scenes)'),
-          characters: z
-            .array(
-              z.object({
-                image_url: z.string().url().describe('/media/ link of the character on a green background'),
-                motion: z.enum(animate.MOTIONS).describe('What the character does'),
-                position: z.enum(['left', 'center', 'right']).optional().describe('Where it stands / arrives (default center)'),
-                height: z.number().min(0.15).max(0.85).optional().describe('Height as a fraction of the frame (default 0.42; far away ~0.25, close-up ~0.7)'),
-                start: z.number().min(0).max(9).optional().describe('Seconds before it appears (default 0)'),
-                flip: z.boolean().optional().describe('Mirror it, e.g. to face the direction it walks'),
-                step_image_urls: z
-                  .array(z.string().url())
-                  .max(3)
-                  .optional()
-                  .describe('Optional: 2 extra drawings of the SAME character mid-step (left leg forward, right leg forward), same green background. Walking/running then flips between them like a real cartoon. Without them the legs still swing.'),
-                // --- rig service ---
-                ...(config.rigServiceUrl
-                  ? {
-                      rig: z
-                        .enum(animate.RIG_MOTIONS)
-                        .optional()
-                        .describe('Skeleton animation: arms, legs and body really bend (walk, wave, jump, dab, jumping_jacks, dance). Needs a FRONT-facing full-body character with arms a little away from the body and legs apart. Combine with motion for moving across the screen (e.g. rig walk + walk_in_from_left).'),
-                    }
-                  : {}),
-                talk_image_url: z
-                  .string()
-                  .url()
-                  .optional()
-                  .describe('Optional: the SAME character with the mouth open; with motion "talk" the mouth then opens and closes.'),
-              }),
-            )
-            .max(3)
-            .optional(),
+          scenes: z.array(z.object(animateSceneSchema)).min(1).max(15).describe('The scenes in story order'),
         },
       },
-      async (args, ctx) => {
-        const q = checkQuota(userId, 'anim', 1);
-        if (!q.ok) return quotaError('animated scene', q);
-        const backgroundFile = localMediaPath(args.background_url);
-        if (!backgroundFile || kindOf(backgroundFile) !== 'image') {
-          return fail('background_url must be an image link created by generate_image (…/media/…).');
+      async (args) => {
+        const links = [];
+        const errors = [];
+        for (const [i, sc] of args.scenes.entries()) {
+          const r = await queueAnimatedScene(sc);
+          const t = r.content?.[0]?.text || '';
+          const link = t.match(/(https?:\/\/\S+\.mp4)/)?.[1];
+          if (r.isError || !link) errors.push(`Scene ${i + 1}: ${t}`);
+          else links.push(`${i + 1}. ${link}`);
         }
-        const characters = [];
-        for (const c of args.characters ?? []) {
-          const file = localMediaPath(c.image_url);
-          if (!file || kindOf(file) !== 'image') return fail('Each character image_url must be an image link created by generate_image (…/media/…).');
-          const stepFiles = [];
-          for (const u of c.step_image_urls ?? []) {
-            const f = localMediaPath(u);
-            if (!f || kindOf(f) !== 'image') return fail('Each step_image_urls entry must be an image link created by generate_image (…/media/…).');
-            stepFiles.push(f);
-          }
-          let talkFile;
-          if (c.talk_image_url) {
-            talkFile = localMediaPath(c.talk_image_url);
-            if (!talkFile || kindOf(talkFile) !== 'image') return fail('talk_image_url must be an image link created by generate_image (…/media/…).');
-          }
-          characters.push({ ...c, file, stepFiles, talkFile });
-        }
-        // check every character now so a bad picture is reported at once, not at assembly time
-        for (const c of characters) {
-          try {
-            for (const f of [c.file, ...c.stepFiles, ...(c.talkFile ? [c.talkFile] : [])]) await animate.keyCharacter(f);
-          } catch (err) {
-            if (err instanceof StudioError) return fail(err.message);
-            return fail(`Could not read a character image: ${err?.message || err}`);
-          }
-        }
-        if (!config.publicBaseUrl) return fail('PUBLIC_BASE_URL is not configured, so the video cannot be used.');
-        let voiceFile;
-        if (args.voiceover_url) {
-          voiceFile = localMediaPath(args.voiceover_url);
-          if (!voiceFile || kindOf(voiceFile) !== 'audio') return fail('voiceover_url must be the audio link from generate_speech (…/media/….mp3).');
-        }
-        consumeQuota(userId, 'anim', 1);
-        const fileName = queueScene(userId, {
-          backgroundFile,
-          characters,
-          seconds: args.seconds,
-          camera: args.camera ?? 'push_in',
-          impactAt: args.impact_at ?? [],
-          voiceFile,
-          voiceStart: args.voice_start ?? 0,
-        });
+        if (!links.length) return fail(`No scene could be queued. ${errors.join(' | ')}`);
         return {
           content: [
             text(
-              `Scene queued (${args.seconds}s, 1080x1920, no sound); it renders in the background. Use this exact link as this ` +
-                `scene in assemble_short (it waits for the scene to finish): ${config.publicBaseUrl}/media/${fileName} . ` +
-                'Queue all the other scenes now, then call assemble_short.',
+              `${links.length} scene(s) queued; they render in the background. Now call assemble_short with these exact links ` +
+                `in this order (it waits for them):\n${links.join('\n')}` +
+                (errors.length ? `\nFix and re-send only these scenes with animate_scene: ${errors.join(' | ')}` : ''),
             ),
           ],
         };

@@ -170,6 +170,25 @@ else:
     )
     print("summarization (avtomatik sıxışdırma) əlavə edildi")
 
+# agent step limit: a Studio video needs many tool calls (LibreChat default is 25 steps)
+if re.search(r"^\s+recursionLimit:", text, re.M):
+    print("agents.recursionLimit artıq var — keçildi")
+else:
+    lines = text.split("\n")
+    ep = [i for i, l in enumerate(lines) if re.match(r"^endpoints:\s*(#.*)?$", l)]
+    limits = ["    recursionLimit: 100", "    maxRecursionLimit: 150"]
+    if ep:
+        end = next((j for j in range(ep[0] + 1, len(lines)) if re.match(r"^\S", lines[j])), len(lines))
+        ag = [j for j in range(ep[0] + 1, end) if re.match(r"^  agents:\s*(#.*)?$", lines[j])]
+        if ag:
+            lines[ag[0] + 1 : ag[0] + 1] = limits
+        else:
+            lines[ep[0] + 1 : ep[0] + 1] = ["  agents:"] + limits
+    else:
+        lines += ["", "endpoints:", "  agents:"] + limits
+    text = "\n".join(lines)
+    print("agents.recursionLimit: 100 əlavə edildi (agent addım limiti)")
+
 # write in place (same inode) so the bind mount in the container sees the change
 with open(path, "r+", encoding="utf-8") as f:
     f.seek(0)

@@ -107,7 +107,7 @@ try {
   const client = await connect({ 'x-api-key': 'sekret', 'x-user-id': 'user-A' });
   const tools = (await client.listTools()).tools.map((t) => t.name).sort();
   assert.deepEqual(tools, [
-    'animate_scene', 'assemble_long', 'assemble_short', 'check_video_status', 'cut_clips', 'find_stock_video', 'generate_image', 'generate_music', 'generate_speech', 'generate_video',
+    'animate_scene', 'animate_scenes', 'assemble_long', 'assemble_short', 'check_video_status', 'cut_clips', 'find_stock_video', 'generate_image', 'generate_music', 'generate_speech', 'generate_video',
     'get_long_video', 'get_video_transcript', 'import_media', 'list_media_models', 'make_thumbnail', 'social_cancel_post', 'social_connect_account',
     'social_list_accounts', 'social_list_scheduled', 'social_post_status', 'social_publish', 'transcribe_video',
   ]);
@@ -737,6 +737,24 @@ try {
     fs.writeFileSync(animFile, Buffer.from(await (await fetch(shortUrl)).arrayBuffer()));
     const dur = Number(execFileSync('ffprobe', ['-v', 'error', '-show_entries', 'format=duration', '-of', 'csv=p=0', animFile]).toString());
     assert.ok(Math.abs(dur - 12) < 0.5, 'duration ' + dur);
+    // the whole story in one call
+    r = await animC.callTool({
+      name: 'animate_scenes',
+      arguments: {
+        scenes: [
+          { background_url: base + bgName, seconds: 1, characters: [{ image_url: base + chName, motion: 'idle' }] },
+          { background_url: base + bgName, seconds: 1, camera: 'pan_left', characters: [{ image_url: base + chName, motion: 'jump' }] },
+          { background_url: base + bgName, seconds: 1, characters: [{ image_url: base + plainName, motion: 'idle' }] },
+        ],
+      },
+    });
+    assert.ok(!r.isError, JSON.stringify(r).slice(0, 400));
+    const batch = [...r.content[0].text.matchAll(/^\d+\. (http\S+\.mp4)$/gm)].map((m) => m[1]);
+    assert.equal(batch.length, 2, r.content[0].text);
+    assert.ok(/Scene 3:/.test(r.content[0].text), 'the bad scene is reported: ' + r.content[0].text);
+    r = await animC.callTool({ name: 'assemble_short', arguments: { scenes: batch.map((u) => ({ media_url: u, seconds: 1 })), caption_style: 'none' } });
+    assert.ok(!r.isError && /Short video ready/.test(r.content[0].text), JSON.stringify(r).slice(0, 300));
+    ok('animate_scenes: a whole story queued in one call, bad scene reported, assembled');
     await animC.close();
     r = await client.callTool({
       name: 'animate_scene',

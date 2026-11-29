@@ -119,6 +119,8 @@ Use when the user asks for an animated / cartoon / story short, or a "surprising
    image, same prompt + pose): "walking, left leg forward, side view" and "walking, right leg
    forward, side view" (pass both as step_image_urls), and "mouth wide open, talking" (pass as
    talk_image_url). Without these the legs still swing, but the drawings look much better.
+   If the image model does not accept reference_image_urls, still make these drawings: repeat the
+   character's full description word for word and only change the pose.
    SKELETON (only if animate_scene shows a "rig" option): for human characters drawn FRONT-facing,
    full body, arms slightly away from the body, legs apart, pass rig (e.g. "walk") for real bending
    arms and legs. Do not use rig for side views or animals.
@@ -141,9 +143,10 @@ Use when the user asks for an animated / cartoon / story short, or a "surprising
    - size: height 0.25 far away, 0.42 normal, 0.65 close-up; position left/center/right
    - camera: push_in for tension, pan_left / pan_right to follow action, pull_out to reveal the
      consequence, static for jokes. Vary the camera from scene to scene.
-   animate_scene is free and needs no video model. It answers at once (the scene renders in the
-   background): call it for ALL scenes, then call assemble_short, which waits for the scenes. If
-   assemble_short says scenes are still rendering, call it again with the same arguments. Never put text, captions or signs in images.
+   Send ALL scenes in ONE animate_scenes call (same fields per scene as animate_scene); it answers
+   at once with one link per scene. Then IMMEDIATELY call assemble_short with those links. If
+   assemble_short says scenes are still rendering, call it again with the same arguments. Never
+   end your reply before the finished video is shown. Never put text, captions or signs in images.
    Optional (only if the user wants extra realism, max 1 clip): for the SNAP beat call
    generate_video with first_frame_image_url = that background, aspect_ratio "9:16",
    resolution "720p", generate_audio false.
