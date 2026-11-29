@@ -349,8 +349,8 @@ try {
   assert.ok(!r.isError, JSON.stringify(r));
   assert.equal(sttSeen.length, sttBefore, 'scene captions do not call STT');
   r = await sC.callTool({ name: 'assemble_short', arguments: { scenes: [{ media_url: sceneUrls[0], seconds: 2 }], music: 'disco' } });
-  assert.ok(r.isError && /calm-1/.test(r.content[0].text), 'unknown music lists available tracks');
-  ok('assemble_short: music by mood prefix (ducked), title, static mode; unknown track rejected with the list');
+  assert.ok(!r.isError, 'unknown music falls back instead of failing: ' + JSON.stringify(r));
+  ok('assemble_short: music by mood prefix (ducked), title, static mode; unknown track falls back instead of failing');
 
   r = await sC.callTool({ name: 'assemble_short', arguments: { scenes: [{ media_url: sceneUrls[0], seconds: 2 }] } });
   assert.ok(!r.isError, 'works without voiceover (silent track)');
