@@ -1,0 +1,20 @@
+{
+  "name": "studio-remotion-base",
+  "private": true,
+  "description": "Packages every studio Remotion project uses (projects link to this node_modules)",
+  "dependencies": {
+    "@remotion/bundler": "4.0.484",
+    "@remotion/captions": "4.0.484",
+    "@remotion/cli": "4.0.484",
+    "@remotion/google-fonts": "4.0.484",
+    "@remotion/media-utils": "4.0.484",
+    "@remotion/renderer": "4.0.484",
+    "@remotion/shapes": "4.0.484",
+    "@remotion/transitions": "4.0.484",
+    "@types/react": "18.3.28",
+    "react": "18.3.1",
+    "react-dom": "18.3.1",
+    "remotion": "4.0.484",
+    "typescript": "5.9.3"
+  }
+}

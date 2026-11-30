@@ -1,0 +1,235 @@
+#!/usr/bin/env bash
+# Removes the old openrouter-media and studio MCPs and installs the remotion MCP (Node + Remotion only)
+# next to a Docker-based LibreChat (LibreChat-API + LibreChat-NGINX containers).
+#
+#   1. removes containers openrouter-media, revideo-render, studio-mcp, rig-service (their data volumes stay)
+#   2. builds and runs remotion-mcp on LibreChat's Docker network (volume remotion-data)
+#   3. librechat.yaml: removes openrouter-media and studio, adds remotion
+#   4. nginx: removes /mcp-media/ and /studio/ locations, adds /remotion/files/ (video links), reloads
+#   5. restarts LibreChat-API and checks
+#
+# Usage:  bash /root/LibreChat/openrouter-media-mcp/deploy/install-remotion-mcp.sh    (safe to run again)
+
+set -euo pipefail
+
+LC_DIR="${LC_DIR:-/root/LibreChat}"
+API_CONTAINER="${API_CONTAINER:-LibreChat-API}"
+NGINX_CONTAINER="${NGINX_CONTAINER:-LibreChat-NGINX}"
+YAML="${YAML:-$LC_DIR/librechat.yaml}"
+NGINX_CONF="${NGINX_CONF:-$LC_DIR/nginx-ssl/default.conf}"
+REPO="$LC_DIR/openrouter-media-mcp"
+ENVF="$REPO/remotion-mcp.env"
+NAME="remotion-mcp"
+MEM="${REMOTION_MEMORY:-5g}"
+
+red() { printf '\033[31m%s\033[0m\n' "$*"; }
+green() { printf '\033[32m%s\033[0m\n' "$*"; }
+step() { printf '\n\033[1m== %s\033[0m\n' "$*"; }
+
+step "0/5 Yoxlamalar"
+for f in "$YAML" "$NGINX_CONF" "$REPO/remotion-mcp/Dockerfile"; do
+  [ -f "$f" ] || { red "Fayl tapılmadı: $f"; exit 1; }
+done
+for c in "$API_CONTAINER" "$NGINX_CONTAINER"; do
+  docker inspect "$c" >/dev/null 2>&1 || { red "Konteyner tapılmadı: $c"; exit 1; }
+done
+old_val() { [ -f "$REPO/.env" ] && grep -E "^$1=" "$REPO/.env" | tail -1 | cut -d= -f2- | tr -d '"' || true; }
+if [ ! -f "$ENVF" ]; then
+  SECRET="$(old_val MCP_SHARED_SECRET)"
+  [ "${#SECRET}" -ge 32 ] || SECRET="$(head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n')"
+  ORIGIN="$(old_val PUBLIC_BASE_URL | sed -E 's#^(https?://[^/]+).*#\1#')"
+  if [ -z "$ORIGIN" ]; then
+    read -r -p "Saytın ünvanı (məs. https://velorafy.com): " ORIGIN
+  fi
+  case "$ORIGIN" in https://*) ;; *) red "Ünvan https:// ilə başlamalıdır"; exit 1;; esac
+  umask 077
+  cat > "$ENVF" <<EOF
+MCP_SHARED_SECRET=$SECRET
+PUBLIC_BASE_URL=${ORIGIN%/}/remotion
+RENDER_PARALLEL=2
+REMOTION_CONCURRENCY=2
+MAX_VIDEO_SECONDS=180
+RENDERS_PER_DAY=20
+EOF
+fi
+SECRET="$(grep -E '^MCP_SHARED_SECRET=' "$ENVF" | cut -d= -f2-)"
+PUBLIC="$(grep -E '^PUBLIC_BASE_URL=' "$ENVF" | cut -d= -f2-)"
+echo "Video linkləri: $PUBLIC/files/..."
+green "OK"
+
+TS="$(date +%Y%m%d-%H%M%S)"
+cp -p "$YAML" "$YAML.bak-remotion-$TS"
+cp -p "$NGINX_CONF" "$NGINX_CONF.bak-remotion-$TS"
+restore() {
+  cat "$YAML.bak-remotion-$TS" > "$YAML"
+  cat "$NGINX_CONF.bak-remotion-$TS" > "$NGINX_CONF"
+  red "librechat.yaml və nginx konfiqi geri qaytarıldı"
+}
+
+step "1/5 Köhnə MCP konteynerləri silinir"
+for c in openrouter-media revideo-render studio-mcp rig-service; do
+  if docker inspect "$c" >/dev/null 2>&1; then docker rm -f "$c" >/dev/null && echo "silindi: $c"; fi
+done
+green "OK"
+
+step "2/5 remotion-mcp qurulur (ilk dəfə 5-10 dəqiqə)"
+docker build -t "$NAME" "$REPO/remotion-mcp"
+NET="$(docker inspect "$API_CONTAINER" --format '{{range $k, $v := .NetworkSettings.Networks}}{{$k}} {{end}}' | awk '{print $1}')"
+docker rm -f "$NAME" >/dev/null 2>&1 || true
+docker run -d --name "$NAME" --network "$NET" --env-file "$ENVF" \
+  --memory "$MEM" --shm-size 1g -v remotion-data:/data/remotion --restart unless-stopped "$NAME" >/dev/null
+OK=no
+for i in $(seq 1 30); do
+  if docker exec "$NAME" node -e "fetch('http://127.0.0.1:3700/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))" 2>/dev/null; then OK=yes; break; fi
+  sleep 2
+done
+if [ "$OK" != yes ]; then docker logs --tail 40 "$NAME"; red "remotion-mcp başlamadı"; exit 1; fi
+echo "Render yoxlaması (test videosu)..."
+docker exec "$NAME" sh -c 'set -e; d=/tmp/selftest; rm -rf $d; mkdir -p $d/src; ln -s /app/remotion-base/node_modules $d/node_modules
+cat > $d/src/index.ts <<X
+import {registerRoot} from "remotion"; import {R} from "./Root"; registerRoot(R);
+X
+cat > $d/src/Root.tsx <<X
+import {AbsoluteFill, Composition, interpolate, useCurrentFrame} from "remotion";
+const M = () => { const f = useCurrentFrame(); return <AbsoluteFill style={{background: "#123", color: "white", fontSize: 80, justifyContent: "center", alignItems: "center", opacity: interpolate(f, [0, 15], [0, 1])}}>Remotion OK</AbsoluteFill>; };
+export const R = () => <Composition id="T" component={M} width={540} height={960} fps={30} durationInFrames={30} />;
+X
+cd /app && printf "{\"mode\":\"render\",\"project\":\"%s\",\"composition\":\"T\",\"out\":\"%s/t.mp4\",\"result\":\"%s/r.json\",\"progress\":\"%s/p\",\"maxSeconds\":10,\"maxSide\":1920,\"concurrency\":1}" $d $d $d $d > $d/job.json
+node worker.mjs $d/job.json; cat $d/r.json'
+echo
+if ! docker exec "$NAME" sh -c 'grep -q "\"ok\":true" /tmp/selftest/r.json'; then red "Test render alınmadı (yuxarıdakı xətaya bax)"; exit 1; fi
+docker exec "$NAME" rm -rf /tmp/selftest
+green "OK — Remotion serverdə video render edir"
+
+step "3/5 librechat.yaml"
+python3 - "$YAML" "$SECRET" <<'PY'
+import re, sys
+path, secret = sys.argv[1], sys.argv[2]
+text = open(path, encoding="utf-8").read()
+lines = text.split("\n")
+
+def drop_block(name):
+    global lines
+    s = next((i for i, l in enumerate(lines) if re.match(rf"^  {re.escape(name)}:\s*$", l)), None)
+    if s is None:
+        return
+    e = s + 1
+    while e < len(lines) and (lines[e].startswith("    ") or not lines[e].strip()):
+        e += 1
+    del lines[s:e]
+    print(f"mcpServers.{name} silindi")
+
+for n in ("openrouter-media", "studio", "remotion"):
+    drop_block(n)
+lines = [l for l in lines if not re.match(r'^\s+- "?(openrouter-media:3400|studio-mcp:3600|revideo-render:\d+)"?\s*$', l)]
+
+idx = [i for i, l in enumerate(lines) if re.match(r"^mcpServers:\s*(#.*)?$", l)]
+if not idx:
+    lines += ["", "mcpServers:"]
+    idx = [len(lines) - 1]
+lines[idx[0] + 1: idx[0] + 1] = [
+    "  remotion:",
+    "    type: streamable-http",
+    "    url: http://remotion-mcp:3700/mcp",
+    "    headers:",
+    f'      X-API-Key: "{secret}"',
+    # a user placeholder under headers blocks startup tool discovery; requestHeaders are sent per user
+    "    requestHeaders:",
+    '      X-User-ID: "{{LIBRECHAT_USER_ID}}"',
+    "    timeout: 300000",
+    "    initTimeout: 30000",
+    "    serverInstructions: true",
+    "    requiresOAuth: false",
+    "    chatMenu: false",
+]
+text = "\n".join(lines)
+al = [i for i, l in enumerate(lines) if re.match(r"^\s+allowedAddresses:\s*$", l)]
+if al:
+    if '"remotion-mcp:3700"' not in text:
+        ind = re.match(r"^(\s*)", lines[al[0] + 1]).group(1) if al[0] + 1 < len(lines) and lines[al[0] + 1].strip().startswith("-") else "    "
+        lines.insert(al[0] + 1, f'{ind}- "remotion-mcp:3700"')
+else:
+    ms = [i for i, l in enumerate(lines) if re.match(r"^mcpSettings:\s*$", l)]
+    if ms:
+        lines[ms[0] + 1: ms[0] + 1] = ["  allowedAddresses:", '    - "remotion-mcp:3700"']
+    else:
+        lines += ["", "mcpSettings:", "  allowedAddresses:", '    - "remotion-mcp:3700"']
+text = "\n".join(lines)
+with open(path, "r+", encoding="utf-8") as f:
+    f.seek(0); f.write(text); f.truncate()
+print("mcpServers.remotion əlavə edildi")
+PY
+python3 -c "import yaml" 2>/dev/null && { python3 -c "import yaml,sys; yaml.safe_load(open(sys.argv[1]))" "$YAML" || { restore; exit 1; }; }
+green "OK"
+
+step "4/5 nginx"
+python3 - "$NGINX_CONF" <<'PY'
+import re, sys
+path = sys.argv[1]
+text = open(path, encoding="utf-8").read()
+
+def remove_location(prefix):
+    global text
+    while True:
+        m = re.search(r"^[ \t]*(#[^\n]*\n[ \t]*)?location\s+" + re.escape(prefix) + r"[^\n{]*\{", text, re.M)
+        if not m:
+            return
+        o = text.index("{", m.start())
+        depth, i = 0, o
+        while i < len(text):
+            if text[i] == "{": depth += 1
+            elif text[i] == "}":
+                depth -= 1
+                if depth == 0: break
+            i += 1
+        end = i + 1
+        while end < len(text) and text[end] in " \t": end += 1
+        if end < len(text) and text[end] == "\n": end += 1
+        text = text[:m.start()] + text[end:]
+        print(f"nginx: location {prefix}... silindi")
+
+for p in ("/mcp-media/", "/studio/", "/remotion/files/"):
+    remove_location(p)
+m = re.search(r"^([ \t]*)location /oauth/ \{", text, re.M) or re.search(r"^([ \t]*)location / \{", text, re.M)
+if not m:
+    sys.exit("XƏTA: nginx konfiqində 'location /' tapılmadı")
+ind = m.group(1)
+block = "\n".join(ind + l if l else l for l in [
+    "# remotion MCP: rendered videos",
+    "location /remotion/files/ {",
+    "    resolver 127.0.0.11 valid=10s;",
+    "    set $remotion_up http://remotion-mcp:3700;",
+    "    rewrite ^/remotion(/files/.*)$ $1 break;",
+    "    proxy_pass $remotion_up;",
+    "    proxy_set_header Host $host;",
+    "    proxy_set_header Range $http_range;",
+    "    proxy_set_header If-Range $http_if_range;",
+    "    proxy_buffering off;",
+    "}",
+    "", "",
+])
+text = text[: m.start()] + block + text[m.start():]
+with open(path, "r+", encoding="utf-8") as f:
+    f.seek(0); f.write(text); f.truncate()
+print("nginx: /remotion/files/ əlavə edildi")
+PY
+if ! docker exec "$NGINX_CONTAINER" nginx -t; then restore; exit 1; fi
+docker exec "$NGINX_CONTAINER" nginx -s reload
+green "OK"
+
+step "5/5 LibreChat-API yenidən başladılır"
+docker restart "$API_CONTAINER" >/dev/null
+L=""
+for i in $(seq 1 40); do
+  L="$(docker logs --since 3m "$API_CONTAINER" 2>&1 || true)"
+  if printf '%s' "$L" | grep -qi 'remotion'; then break; fi
+  sleep 2
+done
+printf '%s\n' "$L" | grep -i 'remotion' | tail -5 || true
+CODE="$(curl -s -o /dev/null -w '%{http_code}' -m 15 "$PUBLIC/files/000000000000000000000000/x" || true)"
+if [ "$CODE" = "404" ]; then green "Public linklər işləyir ($PUBLIC/files/)"; else red "Public link yoxlaması: HTTP $CODE"; fi
+
+echo
+green "Hazırdır: LibreChat → Agent → MCP Servers → remotion"
+echo "Köhnə məlumat həcmləri (media/studio faylları) silinməyib. Silmək üçün: docker volume ls"
+echo "Geri qaytarmaq: cat $YAML.bak-remotion-$TS > $YAML && cat $NGINX_CONF.bak-remotion-$TS > $NGINX_CONF && docker exec $NGINX_CONTAINER nginx -s reload && docker restart $API_CONTAINER"

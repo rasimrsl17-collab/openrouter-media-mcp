@@ -1,0 +1,44 @@
+# How to write a Remotion video here
+
+A project is a small React app. You write the files under `src/`; the server bundles and renders them.
+Installed packages (nothing else can be imported): `remotion`, `react`, `@remotion/transitions`,
+`@remotion/google-fonts`, `@remotion/media-utils`, `@remotion/shapes`, `@remotion/captions`.
+
+## Required files
+- `src/index.ts` — already created: `registerRoot(RemotionRoot)` from `./Root`. Leave it.
+- `src/Root.tsx` — exports `RemotionRoot`, which returns one or more `<Composition>`:
+  ```tsx
+  import {Composition} from 'remotion';
+  import {Main} from './Main';
+  export const RemotionRoot = () => (
+    <Composition id="Main" component={Main} width={1080} height={1920} fps={30} durationInFrames={30 * 20} />
+  );
+  ```
+- Your scenes, e.g. `src/Main.tsx`, `src/scenes/Intro.tsx`.
+
+## Core rules
+- Everything is driven by the frame: `const frame = useCurrentFrame(); const {fps, width, height} = useVideoConfig();`
+  Never use `setTimeout`, `setInterval`, CSS transitions/animations, or `Date.now()` — they do not render.
+- Animate with `interpolate(frame, [0, 20], [0, 1], {extrapolateLeft: 'clamp', extrapolateRight: 'clamp'})`
+  and `spring({frame, fps, config: {damping: 200}})`. Easing: `Easing.bezier(...)` from `remotion`.
+- Place scenes on the timeline with `<Sequence from={30} durationInFrames={90}>` (inside, frame starts at 0)
+  or `<Series>` / `<Series.Sequence durationInFrames={90}>` for back-to-back scenes.
+  Transitions: `TransitionSeries` with `fade()`, `slide()`, `wipe()` from `@remotion/transitions/*`.
+- Layout with `<AbsoluteFill>`; style with inline `style={{...}}` (no CSS files, no Tailwind).
+- Media from links (https URLs):
+  - pictures: `<Img src="https://..." />` (never `<img>`)
+  - video: `<OffthreadVideo src="https://..." />` (`startFrom`, `endAt` in frames, `muted`)
+  - sound: `<Audio src="https://..." volume={0.5} />`; for fades pass `volume={(f) => interpolate(...)}`
+  - Duration of an audio/video link: `get_media_info` tool, then compute `durationInFrames` from it.
+- Fonts: load only what you use, or the page makes 100+ requests:
+  `import {loadFont} from '@remotion/google-fonts/Inter';`
+  `const {fontFamily} = loadFont('normal', {weights: ['400', '800'], subsets: ['latin']});`
+  Azerbaijani/Turkish letters (ə ğ ı ş ç ö ü) need `subsets: ['latin', 'latin-ext']`.
+- Text must fit the frame: set `maxWidth`, wrap lines, size text relative to `width`.
+- Keep every component pure and deterministic. Random values: `random('seed-1')` from `remotion`.
+- Composition size: 1080x1920 (9:16), 1920x1080 (16:9), 1080x1080 (1:1). fps 30.
+
+## Work order
+1. `create_project` → 2. `write_files` (Root.tsx + scenes) → 3. `check_project`; fix every error it reports
+→ 4. `render_still` on 2–3 frames and look at them; fix layout problems → 5. `render_video`
+→ 6. `job_status` until done → give the user the video link.

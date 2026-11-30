@@ -1,0 +1,134 @@
+// One Remotion job in its own process: node worker.mjs <job.json>
+// job: { mode: "check" | "still" | "render", project, composition, frame, out, maxSeconds, maxSide, concurrency }
+// Writes the result as JSON to job.result.
+
+import { execFile } from 'node:child_process';
+import fs from 'node:fs';
+import path from 'node:path';
+import { createRequire } from 'node:module';
+import { promisify } from 'node:util';
+
+const job = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
+const base = process.env.REMOTION_BASE || path.join(path.dirname(new URL(import.meta.url).pathname), 'remotion-base');
+const require = createRequire(path.join(base, 'package.json'));
+const { bundle } = require('@remotion/bundler');
+const { getCompositions, renderStill, renderMedia, selectComposition } = require('@remotion/renderer');
+
+const browserExecutable = process.env.REMOTION_BROWSER_EXECUTABLE || null;
+const chromiumOptions = { gl: 'swangle' };
+const logs = [];
+const done = (r) => {
+  fs.writeFileSync(job.result, JSON.stringify(r));
+  process.exit(0);
+};
+
+function short(err) {
+  const msg = String(err?.stack || err?.message || err);
+  return msg
+    .split('\n')
+    .filter((l) => !/node_modules|node:internal/.test(l))
+    .join('\n')
+    .slice(0, 4000);
+}
+
+async function typeErrors() {
+  try {
+    await promisify(execFile)(process.execPath, [require.resolve('typescript/bin/tsc'), '--noEmit', '-p', job.project], {
+      timeout: 120000,
+      maxBuffer: 4 << 20,
+    });
+    return [];
+  } catch (err) {
+    const out = String(err.stdout || '') + String(err.stderr || '');
+    return out
+      .split('\n')
+      .filter((l) => l.includes('error TS'))
+      .map((l) => l.replace(job.project + '/', ''))
+      .slice(0, 30);
+  }
+}
+
+try {
+  const entry = path.join(job.project, 'src', 'index.ts');
+  if (!fs.existsSync(entry)) done({ ok: false, error: 'src/index.ts is missing (it must call registerRoot)' });
+
+  const serveUrl = await bundle({
+    entryPoint: entry,
+    onProgress: () => {},
+    webpackOverride: (c) => c,
+  }).catch((err) => done({ ok: false, stage: 'bundle', error: short(err) }));
+
+  const comps = await getCompositions(serveUrl, {
+    browserExecutable,
+    chromiumOptions,
+    timeoutInMilliseconds: 60000,
+    onBrowserLog: (l) => logs.push(`${l.type}: ${l.text}`.slice(0, 300)),
+  }).catch((err) => done({ ok: false, stage: 'compositions', error: short(err), browser_log: logs.slice(-15) }));
+
+  const list = comps.map((c) => ({
+    id: c.id,
+    width: c.width,
+    height: c.height,
+    fps: c.fps,
+    durationInFrames: c.durationInFrames,
+    seconds: +(c.durationInFrames / c.fps).toFixed(2),
+  }));
+  const problems = [];
+  for (const c of list) {
+    if (c.seconds > job.maxSeconds) problems.push(`${c.id}: ${c.seconds}s is longer than the limit (${job.maxSeconds}s)`);
+    if (Math.max(c.width, c.height) > job.maxSide) problems.push(`${c.id}: ${c.width}x${c.height} is larger than ${job.maxSide}px`);
+  }
+
+  if (job.mode === 'check') {
+    const tsErrors = await typeErrors();
+    done({ ok: problems.length === 0, compositions: list, problems, type_errors: tsErrors, browser_log: logs.slice(-10) });
+  }
+
+  if (!job.composition) done({ ok: false, error: 'composition is required', compositions: list });
+  const comp = await selectComposition({ serveUrl, id: job.composition, browserExecutable, chromiumOptions }).catch((err) =>
+    done({ ok: false, stage: 'composition', error: short(err), compositions: list }),
+  );
+  const mine = problems.filter((p) => p.startsWith(comp.id + ':'));
+  if (mine.length) done({ ok: false, error: mine.join('; ') });
+
+  if (job.mode === 'still') {
+    const frame = Math.max(0, Math.min(comp.durationInFrames - 1, Number(job.frame) || 0));
+    await renderStill({
+      composition: comp,
+      serveUrl,
+      output: job.out,
+      frame,
+      imageFormat: 'jpeg',
+      jpegQuality: 85,
+      scale: job.scale || 1,
+      browserExecutable,
+      chromiumOptions,
+      timeoutInMilliseconds: 60000,
+      onBrowserLog: (l) => logs.push(`${l.type}: ${l.text}`.slice(0, 300)),
+    }).catch((err) => done({ ok: false, stage: 'still', error: short(err), browser_log: logs.slice(-15) }));
+    done({ ok: true, frame, file: job.out });
+  }
+
+  let last = -1;
+  await renderMedia({
+    composition: comp,
+    serveUrl,
+    codec: 'h264',
+    outputLocation: job.out,
+    concurrency: job.concurrency || 2,
+    browserExecutable,
+    chromiumOptions,
+    timeoutInMilliseconds: 60000,
+    onBrowserLog: (l) => logs.push(`${l.type}: ${l.text}`.slice(0, 300)),
+    onProgress: ({ progress }) => {
+      const p = Math.floor(progress * 100);
+      if (p !== last && p % 5 === 0) {
+        last = p;
+        fs.writeFileSync(job.progress, String(p));
+      }
+    },
+  }).catch((err) => done({ ok: false, stage: 'render', error: short(err), browser_log: logs.slice(-15) }));
+  done({ ok: true, file: job.out, seconds: +(comp.durationInFrames / comp.fps).toFixed(2), width: comp.width, height: comp.height });
+} catch (err) {
+  done({ ok: false, error: short(err), browser_log: logs.slice(-15) });
+}
