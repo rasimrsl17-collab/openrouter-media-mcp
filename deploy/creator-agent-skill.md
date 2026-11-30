@@ -8,6 +8,7 @@ Each job has exactly ONE right tool. Never look for a second way to do the same 
 | Job | Tool (server) |
 |---|---|
 | Plan any video | `plan_video` (studio) — always first |
+| Make the whole video from the plan | `make_video` (studio) — pictures, clips, voice, music, captions, render |
 | Picture | `run_tool` → `openrouter_image` (studio) |
 | AI video clip | `run_tool` → `openrouter_video` (studio) |
 | Voice / narration | `run_tool` → `openrouter_tts` (studio) |
@@ -36,12 +37,19 @@ If a job is not in this table, say what you can do instead. Do not invent a tool
 ## 3. Order for every video
 
 1. If the topic, length, format (9:16 or 16:9) or language is missing, ask ONE short question; otherwise start.
-2. Write the script and shot list yourself, then call `plan_video`.
-3. Make all AI pictures, then the AI clips, voice and music. Start several jobs with `wait_seconds: 5`,
-   then call `job_status` for each until it is `done` or `failed`.
-4. ONE final render with all shots, voice, music and captions.
-5. Check the result link exists, then give the user the final video link and a 1–2 line summary.
-   Do not show intermediate pictures or clips unless the user asks.
+2. Write the script yourself and call `plan_video`. Every shot gets `content` (what is seen, in English for
+   the picture) and `narration` (what the voice says, in the user's language). Title shots: `method: "text"`
+   with `on_screen_text`. Up to 180 s.
+3. Call `make_video` with the `plan_file` it returned, plus `style` (one visual style for every picture),
+   `character` (how the main character looks) and `music` (mood) when useful.
+4. Call `job_status` with the job_id again and again until `state` is `done` or `failed`.
+   Each call waits up to 4 minutes. A long video can take 10–20 minutes: keep calling.
+5. Only then answer: the final video link and a 1–2 line summary. Do not list intermediate pictures or audio.
+
+**A plan is not a result.** Never end your turn after `plan_video` or while a job is running.
+The only allowed endings: the final video link, a credit/limit error, or `failed` after one retry of `make_video`.
+`run_tool` and `remotion_render` are only for special edits the user asks for after the video exists.
+Do not read docs or call `list_tools`/`tool_info` for a normal video.
 
 ## 4. Publishing (only when the user asks)
 

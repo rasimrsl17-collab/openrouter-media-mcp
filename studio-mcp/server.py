@@ -17,11 +17,13 @@ import subprocess
 import sys
 import threading
 import time
+import functools
 import uuid
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote, unquote
 
+import anyio
 import requests
 import uvicorn
 from mcp.server.fastmcp import Context, FastMCP
@@ -45,7 +47,7 @@ MIN_FREE_MB = int(os.environ.get("STUDIO_MIN_FREE_MB", "1200"))
 MAX_PER_USER = int(os.environ.get("STUDIO_MAX_JOBS_PER_USER", "4"))
 MAX_HEAVY_PER_USER = int(os.environ.get("STUDIO_MAX_HEAVY_PER_USER", "1"))
 MAX_RENDER_SECONDS = int(os.environ.get("STUDIO_MAX_RENDER_SECONDS", "900"))
-MAX_VIDEO_SECONDS = int(os.environ.get("STUDIO_MAX_VIDEO_SECONDS", "90"))
+MAX_VIDEO_SECONDS = int(os.environ.get("STUDIO_MAX_VIDEO_SECONDS", "180"))
 MAX_AI_CLIPS_PER_VIDEO = int(os.environ.get("STUDIO_MAX_AI_CLIPS_PER_VIDEO", "3"))
 DAILY_LIMITS = {
     "ai_video": int(os.environ.get("STUDIO_MAX_AI_VIDEOS_PER_DAY", "10")),
@@ -482,7 +484,10 @@ def job_view(job: dict) -> dict:
         v["queue_position"] = queue_position(job)
     if job["state"] in ("queued", "running"):
         v["elapsed_seconds"] = int(time.time() - job.get("started", job["created"]))
-        v["next"] = f"Still working. Call job_status with job_id {job['id']} (it waits up to {WAIT_SECONDS}s)."
+        if job.get("stage"):
+            v["stage"] = job["stage"]
+        v["next"] = (f"Not finished. Call job_status with job_id {job['id']} now (it waits up to {WAIT_SECONDS}s). "
+                     "Do not answer the user until the state is done or failed.")
     else:
         v["result"] = job["result"]
     return v
@@ -513,8 +518,9 @@ ROUTING — what is made by code (Remotion, free, fast) and what by AI models (p
 ORDER (always):
 1. plan_video with the shot list -> the server checks limits, may change ai_video shots to stills, and returns
    the approved plan with cost/time. Follow the approved plan, not your first idea.
-2. Make the AI pictures, then the AI clips, voice and music (start several with wait_seconds=5, then job_status).
-3. One render at the end. Show the user the final video link.
+2. make_video with the plan_file: the server makes pictures, clips, voice, music, captions and the final render.
+3. Call job_status until state is done or failed. Only then answer the user, with the final video link.
+   Never stop after plan_video: a plan is not a result. (run_tool / remotion_render are for special edits.)
 
 Docs: read_doc("AGENT_GUIDE.md"), list_docs("pipeline_defs"), skills via read_doc. list_tools / tool_info for tools.
 Paths are relative to the user's studio folder. Busy server: jobs wait in a queue (queue_position); just call
@@ -523,6 +529,17 @@ job_status again. Never start the same job twice.
 
 mcp = FastMCP("studio", instructions=INSTRUCTIONS, stateless_http=True, json_response=True,
               host="0.0.0.0", port=PORT, streamable_http_path="/mcp")
+
+def threaded(fn):
+    """Run a blocking tool in a worker thread. FastMCP runs sync tools on the event loop, which would freeze
+    the whole server (including /files, which Remotion reads while rendering) during job waits."""
+
+    @functools.wraps(fn)
+    async def wrapper(*args, **kwargs):
+        return await anyio.to_thread.run_sync(functools.partial(fn, *args, **kwargs))
+
+    return wrapper
+
 
 DOC_ROOTS = ["AGENT_GUIDE.md", "PROJECT_CONTEXT.md", "README.md", "pipeline_defs", "skills", "styles", "schemas",
              "remotion-composer/SCENE_TYPES.md", "docs"]
@@ -539,6 +556,7 @@ def _doc_path(p: str) -> Path:
 
 
 @mcp.tool()
+@threaded
 def list_docs(folder: str = "") -> dict:
     """List OpenMontage docs: AGENT_GUIDE.md, pipeline_defs/, skills/, styles/, schemas/. folder e.g. "skills/core"."""
     if not folder:
@@ -552,6 +570,7 @@ def list_docs(folder: str = "") -> dict:
 
 
 @mcp.tool()
+@threaded
 def read_doc(path: str, offset: int = 0, limit: int = 20000) -> dict:
     """Read an OpenMontage doc (markdown/yaml/json) by path, e.g. "AGENT_GUIDE.md", "pipeline_defs/animated-explainer.yaml".
     Long files: pass offset (characters) to continue."""
@@ -568,6 +587,7 @@ def read_doc(path: str, offset: int = 0, limit: int = 20000) -> dict:
 
 
 @mcp.tool()
+@threaded
 def list_tools(capability: str = "", available_only: bool = True) -> dict:
     """OpenMontage tools on this server. capability filter e.g. image_generation, video_generation, tts,
     music_generation, video_post, analysis, subtitle, audio_processing."""
@@ -583,6 +603,7 @@ def list_tools(capability: str = "", available_only: bool = True) -> dict:
 
 
 @mcp.tool()
+@threaded
 def tool_info(name: str) -> dict:
     """Full info about one OpenMontage tool: inputs (JSON schema), what it is good for, cost, availability."""
     t = registry().get(name)
@@ -595,6 +616,7 @@ def tool_info(name: str) -> dict:
 
 
 @mcp.tool()
+@threaded
 def run_tool(name: str, inputs: dict, ctx: Context, wait_seconds: int = 240) -> dict:
     """Run an OpenMontage tool with its inputs (see tool_info). File paths are relative to the user's studio folder;
     set output_path (e.g. "renders/final.mp4"). Waits up to wait_seconds, else returns job_id for job_status."""
@@ -636,6 +658,7 @@ def run_tool(name: str, inputs: dict, ctx: Context, wait_seconds: int = 240) -> 
 
 
 @mcp.tool()
+@threaded
 def remotion_compositions() -> dict:
     """Remotion compositions in OpenMontage's composer (ids for remotion_render) and the scene-type doc to read."""
     root = (COMPOSER / "src" / "Root.tsx").read_text(encoding="utf-8", errors="ignore")
@@ -645,6 +668,7 @@ def remotion_compositions() -> dict:
 
 
 @mcp.tool()
+@threaded
 def remotion_render(composition: str, props: dict, ctx: Context, output_path: str = "renders/video.mp4",
                     wait_seconds: int = 240) -> dict:
     """Render a Remotion composition (see remotion_compositions) with props. Media in props may be studio paths
@@ -699,9 +723,12 @@ SHOT_METHODS = ("text", "still", "ai_video", "provided_video")
 
 
 @mcp.tool()
+@threaded
 def plan_video(shots: list[dict], ctx: Context, title: str = "", aspect_ratio: str = "9:16") -> dict:
     """Check a shot list before making anything. Each shot: {"id": "s1", "seconds": 4, "content": "what is seen",
-    "method": "text" | "still" | "ai_video" | "provided_video", "picture": "ai" | "provided" (for still/ai_video)}.
+    "method": "text" | "still" | "ai_video" | "provided_video", "picture": "ai" | "provided",
+    "narration": "what the voice says in this shot (user's language)", "on_screen_text": "optional big text",
+    "motion": "for ai_video: what moves", "source": "studio path of a provided picture/clip"}.
     text = Remotion only (titles, lists, numbers, logo, end card). still = one picture moved by code (zoom/pan/
     parallax). ai_video = AI clip, only for real motion. Returns the approved plan (limits applied), cost and time."""
     uid = current_user(ctx)
@@ -716,12 +743,19 @@ def plan_video(shots: list[dict], ctx: Context, title: str = "", aspect_ratio: s
     total = 0.0
     for i, raw in enumerate(shots[:40]):
         s = {
-            "id": str(raw.get("id") or f"s{i + 1}"),
+            "id": re.sub(r"[^A-Za-z0-9_-]", "", str(raw.get("id") or f"s{i + 1}"))[:20] or f"s{i + 1}",
             "seconds": float(raw.get("seconds") or 4),
-            "content": str(raw.get("content") or "")[:400],
+            "content": str(raw.get("content") or "")[:600],
             "method": str(raw.get("method") or "still"),
             "picture": str(raw.get("picture") or "ai"),
         }
+        for k in ("narration", "on_screen_text", "subtitle", "motion", "animation"):
+            if raw.get(k):
+                s[k] = str(raw[k])[:1200 if k == "narration" else 300]
+        if raw.get("source"):
+            s["source"] = str(safe_path(ws, str(raw["source"]), must_exist=True))
+            if s["method"] == "still":
+                s["picture"] = "provided"
         if s["method"] not in SHOT_METHODS:
             notes.append(f'{s["id"]}: unknown method "{s["method"]}" -> still')
             s["method"] = "still"
@@ -773,10 +807,85 @@ def plan_video(shots: list[dict], ctx: Context, title: str = "", aspect_ratio: s
     p.parent.mkdir(parents=True, exist_ok=True)
     p.write_text(json.dumps(plan, ensure_ascii=False, indent=1))
     plan["plan_file"] = p.relative_to(ws).as_posix()
+    plan["next"] = (f'Now call make_video with plan_file "{plan["plan_file"]}". A plan is not a result: do not answer '
+                    "the user until make_video/job_status returns the finished video link.")
     return plan
 
 
+def _heavy_slot():
+    return _slots["heavy"]
+
+
+def _wait_memory(job: dict) -> None:
+    while free_mb() < MIN_FREE_MB and job.get("state") != "cancelled":
+        job["stage"] = "waiting for free memory"
+        time.sleep(3)
+
+
 @mcp.tool()
+@threaded
+def make_video(plan_file: str, ctx: Context, style: str = "", character: str = "", voice: str = "",
+               voice_style: str = "", music: str = "", captions: bool = True, theme: str = "",
+               wait_seconds: int = 240) -> dict:
+    """Make the whole video from an approved plan (plan_video) on the server: pictures, AI clips, narration,
+    music, captions and the final render, with retries. style = visual style for every picture; character = how
+    the main character looks (kept the same in every picture); voice = voice id (optional); music = music prompt
+    or "none". Returns the video link, or job_id: then call job_status until done. Do not reply before that."""
+    uid = current_user(ctx)
+    ws = workspace(uid)
+    pf = safe_path(ws, plan_file, must_exist=True)
+    plan = json.loads(pf.read_text())
+    if not plan.get("shots"):
+        raise ValueError("the plan has no shots")
+    with _jobs_lock:
+        busy = [j for j in _jobs.values() if j["user"] == uid and j["kind"] == "produce"
+                and j["state"] in ("queued", "running")]
+    if busy:
+        return {"success": False, "error": f"a video is already being made (job_id {busy[0]['id']}); "
+                                          "call job_status with that job_id"}
+    estimate = float(plan.get("estimated_cost_usd") or 0)
+    reason = check_credit(uid, estimate)
+    if reason:
+        return {"success": False, "error": reason}
+    jid = uuid.uuid4().hex[:12]
+    job = {"id": jid, "user": uid, "ws": str(ws), "kind": "produce", "label": f"video: {plan.get('title') or 'untitled'}",
+           "state": "running", "created": time.time(), "started": time.time(), "estimate_usd": estimate,
+           "result": None, "log": "", "lane": "produce", "quota": None, "stage": "starting"}
+    with _jobs_lock:
+        _jobs[jid] = job
+    _save_job(job)
+    opts = {"style": style, "character": character, "voice": voice, "voice_style": voice_style,
+            "music": "none" if music.strip().lower() == "none" else music, "captions": captions, "theme": theme}
+    helpers = {
+        "registry": registry, "take_quota": take_quota, "give_back_quota": give_back_quota, "add_spend": add_spend,
+        "file_url": file_url, "heavy_slot": _heavy_slot, "wait_memory": _wait_memory, "composer": COMPOSER,
+        "max_render_seconds": int(os.environ.get("STUDIO_MAX_VIDEO_RENDER_SECONDS", "1800")),
+        "concurrency": os.environ.get("REMOTION_CONCURRENCY", "2"), "env": tool_env(),
+        "browser": os.environ.get("REMOTION_BROWSER_EXECUTABLE"),
+    }
+
+    def run():
+        from producer import Producer
+
+        try:
+            res = Producer(job, uid, ws, plan, opts, helpers).run()
+        except InterruptedError:
+            res = {"success": False, "error": "cancelled"}
+        except Exception as err:  # noqa: BLE001
+            res = {"success": False, "error": f"{type(err).__name__}: {err}"}
+        job["result"] = link_outputs(ws, res)
+        if job["state"] != "cancelled":
+            job["state"] = "done" if res.get("success") else "failed"
+        job["finished"] = time.time()
+        job.pop("stage", None)
+        _save_job(job)
+
+    threading.Thread(target=run, daemon=True).start()
+    return wait_job(job, wait_seconds)
+
+
+@mcp.tool()
+@threaded
 def studio_load() -> dict:
     """How busy the studio server is (queues and free memory)."""
     with _jobs_lock:
@@ -788,6 +897,7 @@ def studio_load() -> dict:
 
 
 @mcp.tool()
+@threaded
 def job_status(job_id: str, ctx: Context, wait_seconds: int = 240) -> dict:
     """State of a studio job; waits up to wait_seconds for it to finish."""
     uid = current_user(ctx)
@@ -798,6 +908,7 @@ def job_status(job_id: str, ctx: Context, wait_seconds: int = 240) -> dict:
 
 
 @mcp.tool()
+@threaded
 def cancel_job(job_id: str, ctx: Context) -> dict:
     """Stop a running studio job."""
     uid = current_user(ctx)
@@ -816,6 +927,7 @@ def cancel_job(job_id: str, ctx: Context) -> dict:
 
 
 @mcp.tool()
+@threaded
 def list_files(ctx: Context, folder: str = "") -> dict:
     """Files in the user's studio folder (with links)."""
     uid = current_user(ctx)
@@ -829,6 +941,7 @@ def list_files(ctx: Context, folder: str = "") -> dict:
 
 
 @mcp.tool()
+@threaded
 def import_file(url: str, ctx: Context, save_as: str = "") -> dict:
     """Download a file from a link (e.g. an image/video/audio made earlier) into the studio folder."""
     uid = current_user(ctx)
@@ -853,6 +966,7 @@ def import_file(url: str, ctx: Context, save_as: str = "") -> dict:
 
 
 @mcp.tool()
+@threaded
 def write_file(path: str, text: str, ctx: Context) -> dict:
     """Write a text file (script, edit decisions JSON, subtitles, props) into the studio folder."""
     uid = current_user(ctx)
@@ -864,6 +978,7 @@ def write_file(path: str, text: str, ctx: Context) -> dict:
 
 
 @mcp.tool()
+@threaded
 def read_file(path: str, ctx: Context, offset: int = 0, limit: int = 20000) -> dict:
     """Read a text file from the studio folder."""
     uid = current_user(ctx)
@@ -877,6 +992,7 @@ def read_file(path: str, ctx: Context, offset: int = 0, limit: int = 20000) -> d
 
 
 @mcp.tool()
+@threaded
 def studio_spend(ctx: Context) -> dict:
     """Money this user's studio jobs have spent (USD): today and in total."""
     uid = current_user(ctx)
