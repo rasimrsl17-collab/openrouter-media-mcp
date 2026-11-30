@@ -76,11 +76,27 @@ function cancelRunning(userId, requestId) {
   return true;
 }
 
+// Tools the studio MCP does better: hidden from agents here so an agent never has two tools for one job.
+// HIDE_TOOLS=none shows everything again; HIDE_TOOLS=a,b,c hides a custom list.
+const STUDIO_DUPLICATES = [
+  'generate_image', 'generate_video', 'check_video_status', 'generate_speech', 'generate_music',
+  'find_stock_video', 'assemble_short', 'assemble_long', 'get_long_video',
+  'animate_scene', 'animate_scenes', 'make_story_video', 'get_story_video',
+];
+const HIDDEN = new Set(
+  process.env.HIDE_TOOLS === undefined
+    ? STUDIO_DUPLICATES
+    : process.env.HIDE_TOOLS.trim().toLowerCase() === 'none'
+      ? []
+      : process.env.HIDE_TOOLS.split(',').map((s) => s.trim()).filter(Boolean),
+);
+
 function stoppable(server, userId) {
   const register = server.registerTool.bind(server);
   server.handlers = {};
   server.registerTool = (name, def, handler) => {
     server.handlers[name] = handler; // make_story_video runs the other tools in-process
+    if (HIDDEN.has(name)) return undefined; // still usable in-process, not shown to agents
     return register(name, def, (args, extra) => {
       const ac = new AbortController();
       const key = runKey(userId, extra?.requestId);

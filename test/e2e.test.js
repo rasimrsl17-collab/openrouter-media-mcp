@@ -76,6 +76,7 @@ const proc = spawn(process.execPath, ['src/index.js'], {
     LIMIT_MUSIC_PER_DAY: '2',
     LIMIT_IMPORTS_PER_DAY: '4',
     MAX_IMPORT_MB: '5',
+    HIDE_TOOLS: 'none', // the suite tests every tool
   },
   stdio: ['ignore', 'pipe', 'pipe'],
 });
