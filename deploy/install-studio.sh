@@ -82,9 +82,19 @@ block = [
     "    initTimeout: 30000",
     "    chatMenu: false",
     "    serverInstructions: true",
+    "    requiresOAuth: false",
 ]
 if re.search(r"^  studio:\s*$", text, re.M):
-    print("mcpServers.studio artıq var — keçildi")
+    print("mcpServers.studio artıq var")
+    lines = text.split("\n")
+    s = next(i for i, l in enumerate(lines) if re.match(r"^  studio:\s*$", l))
+    e = s + 1
+    while e < len(lines) and (lines[e].startswith("    ") or not lines[e].strip()):
+        e += 1
+    if not any("requiresOAuth" in l for l in lines[s:e]):
+        lines.insert(s + 1, "    requiresOAuth: false")
+        text = "\n".join(lines)
+        print("studio: requiresOAuth: false əlavə edildi (Needs Auth düzəlişi)")
 else:
     lines = text.split("\n")
     idx = [i for i, l in enumerate(lines) if re.match(r"^mcpServers:\s*(#.*)?$", l)]

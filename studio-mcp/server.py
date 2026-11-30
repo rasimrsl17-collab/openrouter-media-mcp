@@ -909,6 +909,10 @@ async def health(request: Request) -> Response:
 class ApiKey(BaseHTTPMiddleware):
     async def dispatch(self, request: Request, call_next):
         if request.url.path.startswith("/mcp"):
+            # only POST is used (stateless). Other methods get 405 without an auth challenge, so clients
+            # probing the URL do not mistake this server for an OAuth-protected one.
+            if request.method != "POST":
+                return PlainTextResponse("Method Not Allowed", 405, headers={"Allow": "POST"})
             got = request.headers.get("x-api-key", "")
             if not SECRET or not hmac.compare_digest(got.encode(), SECRET.encode()):
                 return JSONResponse({"error": "unauthorized"}, 401)

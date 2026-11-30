@@ -40,6 +40,7 @@ block = [
     "    initTimeout: 30000",
     "    chatMenu: false",
     "    serverInstructions: true",
+    "    requiresOAuth: false",
 ]
 lines = text.split("\n")
 start = next((i for i, l in enumerate(lines) if re.match(r"^  studio:\s*$", l)), None)
