@@ -38,8 +38,24 @@ PUBLIC_BASE = os.environ.get("PUBLIC_BASE_URL", f"http://localhost:{PORT}").rstr
 INTERNAL_BASE = f"http://127.0.0.1:{PORT}"
 WAIT_SECONDS = int(os.environ.get("STUDIO_WAIT_SECONDS", "240"))
 MAX_JOB_SECONDS = int(os.environ.get("STUDIO_MAX_JOB_SECONDS", "3600"))
-MAX_PARALLEL = int(os.environ.get("STUDIO_MAX_PARALLEL", "2"))
-MAX_PER_USER = int(os.environ.get("STUDIO_MAX_JOBS_PER_USER", "2"))
+# two queues: "api" jobs mostly wait on OpenRouter (light), "heavy" jobs use CPU/RAM (Remotion, ffmpeg, analysis)
+API_PARALLEL = int(os.environ.get("STUDIO_API_PARALLEL", "6"))
+HEAVY_PARALLEL = int(os.environ.get("STUDIO_HEAVY_PARALLEL", os.environ.get("STUDIO_MAX_PARALLEL", "2")))
+MIN_FREE_MB = int(os.environ.get("STUDIO_MIN_FREE_MB", "1200"))
+MAX_PER_USER = int(os.environ.get("STUDIO_MAX_JOBS_PER_USER", "4"))
+MAX_HEAVY_PER_USER = int(os.environ.get("STUDIO_MAX_HEAVY_PER_USER", "1"))
+MAX_RENDER_SECONDS = int(os.environ.get("STUDIO_MAX_RENDER_SECONDS", "900"))
+MAX_VIDEO_SECONDS = int(os.environ.get("STUDIO_MAX_VIDEO_SECONDS", "90"))
+MAX_AI_CLIPS_PER_VIDEO = int(os.environ.get("STUDIO_MAX_AI_CLIPS_PER_VIDEO", "3"))
+DAILY_LIMITS = {
+    "ai_video": int(os.environ.get("STUDIO_MAX_AI_VIDEOS_PER_DAY", "10")),
+    "ai_image": int(os.environ.get("STUDIO_MAX_AI_IMAGES_PER_DAY", "80")),
+    "tts": int(os.environ.get("STUDIO_MAX_TTS_PER_DAY", "80")),
+    "music": int(os.environ.get("STUDIO_MAX_MUSIC_PER_DAY", "10")),
+    "render": int(os.environ.get("STUDIO_MAX_RENDERS_PER_DAY", "15")),
+}
+KIND_OF_TOOL = {"openrouter_video": "ai_video", "openrouter_image": "ai_image", "openrouter_tts": "tts",
+                "openrouter_music": "music", "video_compose": "render"}
 DAILY_USD = float(os.environ.get("STUDIO_MAX_USD_PER_DAY", "0") or 0)
 LITELLM_URL = os.environ.get("LITELLM_URL", "").rstrip("/")
 LITELLM_KEY = os.environ.get("LITELLM_CUSTOMER_KEY", "")
@@ -160,6 +176,39 @@ def add_spend(user_id: str, usd: float) -> None:
         LEDGER.write_text(json.dumps(led))
 
 
+def count_today(user_id: str, kind: str) -> int:
+    return _ledger().get("counts", {}).get(time.strftime("%Y-%m-%d"), {}).get(user_id, {}).get(kind, 0)
+
+
+def take_quota(user_id: str, kind: str) -> str | None:
+    """Count one use of `kind` today; the reason if the daily limit is reached."""
+    limit = DAILY_LIMITS.get(kind, 0)
+    if not limit:
+        return None
+    with _ledger_lock:
+        led = _ledger()
+        day = time.strftime("%Y-%m-%d")
+        counts = led.setdefault("counts", {})
+        for d in list(counts):
+            if d != day:
+                del counts[d]
+        mine = counts.setdefault(day, {}).setdefault(user_id, {})
+        if mine.get(kind, 0) >= limit:
+            return f"daily limit reached for {kind} ({limit}/day); it resets at midnight UTC"
+        mine[kind] = mine.get(kind, 0) + 1
+        LEDGER.write_text(json.dumps(led))
+    return None
+
+
+def give_back_quota(user_id: str, kind: str) -> None:
+    with _ledger_lock:
+        led = _ledger()
+        mine = led.get("counts", {}).get(time.strftime("%Y-%m-%d"), {}).get(user_id, {})
+        if mine.get(kind, 0) > 0:
+            mine[kind] -= 1
+            LEDGER.write_text(json.dumps(led))
+
+
 def spend_today(user_id: str) -> float:
     return _ledger()["days"].get(time.strftime("%Y-%m-%d"), {}).get(user_id, 0.0)
 
@@ -222,7 +271,23 @@ def tool_summary(t) -> dict:
 
 _jobs: dict[str, dict] = {}
 _jobs_lock = threading.Lock()
-_slots = threading.Semaphore(MAX_PARALLEL)
+_slots = {"api": threading.Semaphore(API_PARALLEL), "heavy": threading.Semaphore(HEAVY_PARALLEL)}
+
+
+def free_mb() -> int:
+    try:
+        for line in open("/proc/meminfo"):
+            if line.startswith("MemAvailable:"):
+                return int(line.split()[1]) // 1024
+    except Exception:
+        pass
+    return 1 << 20
+
+
+def queue_position(job: dict) -> int:
+    with _jobs_lock:
+        return 1 + sum(1 for j in _jobs.values() if j["state"] == "queued" and j["lane"] == job["lane"]
+                       and j["created"] < job["created"])
 
 
 def _job_file(ws: Path, jid: str) -> Path:
@@ -250,26 +315,39 @@ def _load_job(ws: Path, jid: str) -> dict | None:
     return None
 
 
-def _active(user_id: str) -> int:
+def _active(user_id: str, lane: str | None = None) -> int:
     with _jobs_lock:
-        return sum(1 for j in _jobs.values() if j["user"] == user_id and j["state"] in ("queued", "running"))
+        return sum(1 for j in _jobs.values() if j["user"] == user_id and j["state"] in ("queued", "running")
+                   and (lane is None or j["lane"] == lane))
 
 
 def start_job(user_id: str, kind: str, label: str, cmd: list[str], cwd: Path, env: dict, result_file: Path | None,
-              estimate: float, finish=None) -> dict:
+              estimate: float, finish=None, lane: str = "heavy", quota: str | None = None,
+              max_seconds: int | None = None) -> dict:
     if _active(user_id) >= MAX_PER_USER:
         raise ValueError(f"you already have {MAX_PER_USER} studio jobs running; wait for one (job_status) or cancel_job")
+    if lane == "heavy" and _active(user_id, "heavy") >= MAX_HEAVY_PER_USER:
+        raise ValueError("you already have a render/processing job running; wait for it with job_status, then continue")
+    if quota:
+        reason = take_quota(user_id, quota)
+        if reason:
+            raise ValueError(reason)
     ws = workspace(user_id)
     jid = uuid.uuid4().hex[:12]
     job = {"id": jid, "user": user_id, "ws": str(ws), "kind": kind, "label": label, "state": "queued",
-           "created": time.time(), "estimate_usd": estimate, "result": None, "log": ""}
+           "created": time.time(), "estimate_usd": estimate, "result": None, "log": "", "lane": lane, "quota": quota}
     with _jobs_lock:
         _jobs[jid] = job
     _save_job(job)
 
     def run():
-        with _slots:
+        with _slots[lane]:
+            # heavy work waits until the machine has free memory (protects LibreChat when many users render)
+            while lane == "heavy" and free_mb() < MIN_FREE_MB and job["state"] != "cancelled":
+                time.sleep(3)
             if job["state"] == "cancelled":
+                if quota:
+                    give_back_quota(user_id, quota)
                 return
             job["state"] = "running"
             job["started"] = time.time()
@@ -281,7 +359,7 @@ def start_job(user_id: str, kind: str, label: str, cmd: list[str], cwd: Path, en
                                             start_new_session=True)
                     job["proc"] = proc
                     try:
-                        code = proc.wait(timeout=MAX_JOB_SECONDS)
+                        code = proc.wait(timeout=max_seconds or MAX_JOB_SECONDS)
                     except subprocess.TimeoutExpired:
                         os.killpg(proc.pid, 9)
                         code = -9
@@ -296,6 +374,8 @@ def start_job(user_id: str, kind: str, label: str, cmd: list[str], cwd: Path, en
                     res = finish(res, code, tail)
                 if not res.get("success"):
                     res.setdefault("log_tail", tail[-1500:])
+                    if quota:
+                        give_back_quota(user_id, quota)
                 add_spend(user_id, float(res.get("cost_usd") or 0))
                 job["result"] = link_outputs(ws, res)
                 if job["state"] != "cancelled":
@@ -323,6 +403,8 @@ def wait_job(job: dict, seconds: int) -> dict:
 
 def job_view(job: dict) -> dict:
     v = {"job_id": job["id"], "state": job["state"], "what": job["label"]}
+    if job["state"] == "queued":
+        v["queue_position"] = queue_position(job)
     if job["state"] in ("queued", "running"):
         v["elapsed_seconds"] = int(time.time() - job.get("started", job["created"]))
         v["next"] = f"Still working. Call job_status with job_id {job['id']} (it waits up to {WAIT_SECONDS}s)."
@@ -341,16 +423,27 @@ def tool_env() -> dict:
 # ---------------------------------------------------------------- MCP
 
 INSTRUCTIONS = """studio = OpenMontage production system + Remotion renderer.
-How to work:
-1. read_doc("AGENT_GUIDE.md") once, then pick a pipeline: list_docs("pipeline_defs") and read_doc the one that fits.
-   Each stage of a pipeline names skills: read_doc("skills/...") before doing that stage.
-2. Generate media with run_tool: openrouter_image, openrouter_video, openrouter_tts, openrouter_music
-   (these use the account's OpenRouter models; never name other providers). Free tools: video_compose, audio_mixer,
-   subtitle_gen, color_grade, video_stitch, video_trimmer, frame_sampler, visual_qa, composition_validator, etc.
-   list_tools shows everything; tool_info shows a tool's inputs.
-3. Paths are relative to the user's studio folder (e.g. "scenes/s1.png"). Results come back with public links.
-4. Final render: remotion_render (composition + props) or run_tool video_compose.
-5. Long jobs return job_id: call job_status until state is done/failed. Show the final video link to the user.
+
+ROUTING — what is made by code (Remotion, free, fast) and what by AI models (paid, slow):
+- Remotion (code): titles, text, lists, numbers, prices, charts, logos, end cards, captions/subtitles, transitions,
+  slideshows, kinetic typography, UI/app mockups, and MOVEMENT OF STILL PICTURES (zoom, pan, parallax, reveal).
+- AI image (openrouter_image): any picture that does not exist yet: people, places, products in a scene,
+  characters, backgrounds. One picture per shot; reuse it with reference_images to keep a character the same.
+- AI video (openrouter_video): ONLY where real motion is the point (a person walking/talking, liquid pouring,
+  hair/cloth moving, a real camera fly-through) and a moving still picture would look wrong. 4-8 s per clip,
+  at most 3 clips per video; start each clip from its AI image (first_frame).
+- Voice: openrouter_tts, one file for the whole narration when possible. Music: openrouter_music or a library tool.
+- Everything is put together in ONE final render (remotion_render or run_tool video_compose).
+
+ORDER (always):
+1. plan_video with the shot list -> the server checks limits, may change ai_video shots to stills, and returns
+   the approved plan with cost/time. Follow the approved plan, not your first idea.
+2. Make the AI pictures, then the AI clips, voice and music (start several with wait_seconds=5, then job_status).
+3. One render at the end. Show the user the final video link.
+
+Docs: read_doc("AGENT_GUIDE.md"), list_docs("pipeline_defs"), skills via read_doc. list_tools / tool_info for tools.
+Paths are relative to the user's studio folder. Busy server: jobs wait in a queue (queue_position); just call
+job_status again. Never start the same job twice.
 """
 
 mcp = FastMCP("studio", instructions=INSTRUCTIONS, stateless_http=True, json_response=True,
@@ -454,7 +547,16 @@ def run_tool(name: str, inputs: dict, ctx: Context, wait_seconds: int = 240) -> 
         inputs_file.unlink(missing_ok=True)
         return res
 
-    job = start_job(uid, "tool", f"{name}", cmd, ws, tool_env(), result_file, estimate, finish)
+    lane = "api" if getattr(t, "provider", "") == "openrouter" else "heavy"
+    quota = KIND_OF_TOOL.get(name)
+    if name == "video_compose" and (mapped.get("operation") not in (None, "render", "compose", "remotion_render")):
+        quota = None
+    try:
+        job = start_job(uid, "tool", f"{name}", cmd, ws, tool_env(), result_file, estimate, finish, lane=lane,
+                        quota=quota, max_seconds=MAX_RENDER_SECONDS if lane == "heavy" else None)
+    except ValueError as err:
+        inputs_file.unlink(missing_ok=True)
+        return {"success": False, "error": str(err)}
     return wait_job(job, wait_seconds)
 
 
@@ -509,8 +611,105 @@ def remotion_render(composition: str, props: dict, ctx: Context, output_path: st
             return {"success": True, "output": str(out), "bytes": out.stat().st_size}
         return {"success": False, "error": f"remotion render failed (exit {code})", "log_tail": tail[-2000:]}
 
-    job = start_job(uid, "remotion", f"remotion {composition}", cmd, COMPOSER, tool_env(), None, 0.0, finish)
+    try:
+        job = start_job(uid, "remotion", f"remotion {composition}", cmd, COMPOSER, tool_env(), None, 0.0, finish,
+                        lane="heavy", quota="render", max_seconds=MAX_RENDER_SECONDS)
+    except ValueError as err:
+        props_file.unlink(missing_ok=True)
+        return {"success": False, "error": str(err)}
     return wait_job(job, wait_seconds)
+
+
+SHOT_METHODS = ("text", "still", "ai_video", "provided_video")
+
+
+@mcp.tool()
+def plan_video(shots: list[dict], ctx: Context, title: str = "", aspect_ratio: str = "9:16") -> dict:
+    """Check a shot list before making anything. Each shot: {"id": "s1", "seconds": 4, "content": "what is seen",
+    "method": "text" | "still" | "ai_video" | "provided_video", "picture": "ai" | "provided" (for still/ai_video)}.
+    text = Remotion only (titles, lists, numbers, logo, end card). still = one picture moved by code (zoom/pan/
+    parallax). ai_video = AI clip, only for real motion. Returns the approved plan (limits applied), cost and time."""
+    uid = current_user(ctx)
+    ws = workspace(uid)
+    if not shots:
+        raise ValueError("shots is empty")
+    notes: list[str] = []
+    approved: list[dict] = []
+    left_video = max(0, DAILY_LIMITS["ai_video"] - count_today(uid, "ai_video"))
+    allow_video = min(MAX_AI_CLIPS_PER_VIDEO, left_video)
+    used_video = 0
+    total = 0.0
+    for i, raw in enumerate(shots[:40]):
+        s = {
+            "id": str(raw.get("id") or f"s{i + 1}"),
+            "seconds": float(raw.get("seconds") or 4),
+            "content": str(raw.get("content") or "")[:400],
+            "method": str(raw.get("method") or "still"),
+            "picture": str(raw.get("picture") or "ai"),
+        }
+        if s["method"] not in SHOT_METHODS:
+            notes.append(f'{s["id"]}: unknown method "{s["method"]}" -> still')
+            s["method"] = "still"
+        s["seconds"] = max(1.0, min(s["seconds"], 15.0))
+        if s["method"] == "ai_video":
+            if used_video >= allow_video:
+                why = "daily AI video limit" if used_video >= left_video else f"max {MAX_AI_CLIPS_PER_VIDEO} AI clips per video"
+                notes.append(f'{s["id"]}: {why} -> still picture moved by code')
+                s["method"] = "still"
+            else:
+                used_video += 1
+                if s["seconds"] > 8:
+                    notes.append(f'{s["id"]}: AI clip limited to 8 s (rest holds the last frame)')
+                s["clip_seconds"] = int(min(8, max(4, round(s["seconds"]))))
+        if total + s["seconds"] > MAX_VIDEO_SECONDS:
+            notes.append(f'{s["id"]} and later shots dropped: video limit is {MAX_VIDEO_SECONDS} s')
+            break
+        total += s["seconds"]
+        s["makes"] = {
+            "text": "Remotion only",
+            "still": "AI picture + Remotion motion" if s["picture"] == "ai" else "provided picture + Remotion motion",
+            "ai_video": "AI picture (first frame) + AI clip",
+            "provided_video": "provided clip, trimmed in the render",
+        }[s["method"]]
+        approved.append(s)
+    n_img = sum(1 for s in approved if s["method"] in ("still", "ai_video") and s["picture"] == "ai")
+    left_img = max(0, DAILY_LIMITS["ai_image"] - count_today(uid, "ai_image"))
+    if n_img > left_img:
+        notes.append(f"only {left_img} AI pictures left today: reuse pictures across shots")
+    if count_today(uid, "render") >= DAILY_LIMITS["render"]:
+        notes.append("daily render limit reached: the final render will be refused today")
+    img_usd = float(os.environ.get("ESTIMATE_IMAGE_USD", "0.08"))
+    vid_usd = float(os.environ.get("ESTIMATE_VIDEO_USD_PER_SECOND", "0.05"))
+    cost = n_img * img_usd + sum(s.get("clip_seconds", 0) for s in approved) * vid_usd + 0.15
+    minutes = 1 + n_img * 0.3 + used_video * 3 + total / 20
+    plan = {
+        "title": title, "aspect_ratio": aspect_ratio, "total_seconds": round(total, 1), "shots": approved,
+        "ai_pictures": n_img, "ai_clips": used_video, "estimated_cost_usd": round(cost, 2),
+        "estimated_minutes": round(minutes, 1), "notes": notes,
+        "steps": [
+            f"1. openrouter_image for the {n_img} AI pictures (aspect_ratio {aspect_ratio}); same character -> reference_images",
+            f"2. openrouter_video for the {used_video} ai_video shots, first_frame = that shot's picture",
+            "3. openrouter_tts for the narration, openrouter_music (or library) for the score",
+            "4. ONE remotion_render (or video_compose) with all shots, voice, music and captions",
+        ],
+    }
+    pid = uuid.uuid4().hex[:8]
+    p = ws / "plans" / f"plan_{pid}.json"
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(json.dumps(plan, ensure_ascii=False, indent=1))
+    plan["plan_file"] = p.relative_to(ws).as_posix()
+    return plan
+
+
+@mcp.tool()
+def studio_load() -> dict:
+    """How busy the studio server is (queues and free memory)."""
+    with _jobs_lock:
+        q = {lane: {"running": sum(1 for j in _jobs.values() if j["lane"] == lane and j["state"] == "running"),
+                    "waiting": sum(1 for j in _jobs.values() if j["lane"] == lane and j["state"] == "queued")}
+             for lane in ("api", "heavy")}
+    return {"queues": q, "free_memory_mb": free_mb(), "limits": {"api_parallel": API_PARALLEL,
+            "heavy_parallel": HEAVY_PARALLEL}}
 
 
 @mcp.tool()
@@ -608,7 +807,8 @@ def studio_spend(ctx: Context) -> dict:
     uid = current_user(ctx)
     led = _ledger()
     return {"today_usd": round(spend_today(uid), 4), "total_usd": round(led["total"].get(uid, 0), 4),
-            "daily_limit_usd": DAILY_USD or None}
+            "daily_limit_usd": DAILY_USD or None,
+            "used_today": {k: f"{count_today(uid, k)}/{v}" for k, v in DAILY_LIMITS.items() if v}}
 
 
 # ---------------------------------------------------------------- HTTP app
