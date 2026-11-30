@@ -2,12 +2,13 @@
 //
 // LiteLLM tracks chat spend per customer (LibreChat sends the user id in x-litellm-customer-id)
 // and your billing service sets the customer's max_budget. Media calls bypass LiteLLM, so this
-// server keeps its own ledger of what it charged (storage.js) and computes:
+// server keeps its own ledger of what it charged (storage.js) and moves it into LiteLLM by lowering
+// the customer's max_budget (POST /customer/update). Then chat and media share ONE balance:
 //
-//   remaining = max_budget - spend (LiteLLM) - media charged by this server - in-flight holds
+//   remaining = max_budget - spend (LiteLLM) - media not yet moved to LiteLLM - in-flight holds
 
 import { config } from './config.js';
-import { getMediaSpend } from './storage.js';
+import { addMediaSynced, getMediaSpend, getMediaSynced, onMediaSpend, usersWithUnsyncedSpend } from './storage.js';
 
 export class BudgetError extends Error {}
 
@@ -49,7 +50,7 @@ export async function fetchCustomer(userId) {
 /** Available credit for new media calls, in USD. */
 export async function getAvailable(userId) {
   const c = await fetchCustomer(userId);
-  const media = getMediaSpend(userId);
+  const media = Math.max(0, getMediaSpend(userId) - getMediaSynced(userId));
   const inflight = held.get(userId) ?? 0;
   const available = c.blocked || c.restricted ? 0 : Math.max(0, round(c.maxBudget - c.spend - media - inflight));
   return { ...c, media, inflight, available };
@@ -95,3 +96,56 @@ export async function reserve(userId, estimateUsd) {
     },
   };
 }
+
+
+// ---- moving media spend into LiteLLM ----
+
+let syncOff = ''; // reason the sync stopped (e.g. the key may not call /customer/update)
+const queues = new Map(); // userId -> promise chain (one update at a time per user)
+
+async function syncOne(userId) {
+  const delta = round(getMediaSpend(userId) - getMediaSynced(userId));
+  if (Math.abs(delta) < 0.0001) return;
+  const c = await fetchCustomer(userId);
+  if (!c.found) return;
+  const maxBudget = round(Math.max(0, c.maxBudget - delta));
+  const res = await fetch(`${config.litellmUrl}/customer/update`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${config.litellmCustomerKey}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ user_id: userId, max_budget: maxBudget }),
+    signal: AbortSignal.timeout(8000),
+  });
+  if (res.status === 401 || res.status === 403) {
+    syncOff = `LiteLLM refused /customer/update (HTTP ${res.status}); media spend stays in this server's ledger`;
+    console.error('[budget]', syncOff);
+    return;
+  }
+  if (!res.ok) throw new Error(`/customer/update HTTP ${res.status}`);
+  addMediaSynced(userId, delta);
+  console.log(`[budget] ${userId}: ${usd(delta)} media spend moved to LiteLLM (max_budget ${usd(c.maxBudget)} -> ${usd(maxBudget)})`);
+}
+
+/** Moves the user's not-yet-synced media spend into LiteLLM (queued per user, errors are retried later). */
+export function syncMediaSpend(userId) {
+  if (config.budgetDisabled || !config.litellmSyncSpend || syncOff) return Promise.resolve();
+  const next = (queues.get(userId) ?? Promise.resolve())
+    .then(() => syncOne(userId))
+    .catch((err) => console.error('[budget] sync', userId, err?.message || err));
+  queues.set(userId, next);
+  next.finally(() => {
+    if (queues.get(userId) === next) queues.delete(userId);
+  });
+  return next;
+}
+
+export function startSpendSync() {
+  if (config.budgetDisabled || !config.litellmSyncSpend) return;
+  onMediaSpend((userId) => syncMediaSpend(userId));
+  const tick = () => {
+    for (const u of usersWithUnsyncedSpend()) syncMediaSpend(u);
+  };
+  setTimeout(tick, 3000);
+  setInterval(tick, 60_000).unref();
+}
+
+export const spendSyncStatus = () => syncOff || 'on';

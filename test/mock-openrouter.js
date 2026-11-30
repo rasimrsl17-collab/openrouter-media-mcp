@@ -202,6 +202,15 @@ ll.get('/customer/info', (req, res) => {
     litellm_budget_table: { max_budget: c.max_budget },
   });
 });
+export const budgetUpdates = [];
+ll.post('/customer/update', express.json(), (req, res) => {
+  if (req.get('authorization') !== 'Bearer cust-key') return res.status(401).json({ error: { message: 'no' } });
+  const c = customers.get(req.body.user_id);
+  if (!c) return res.status(400).json({ error: { message: 'no such user' } });
+  budgetUpdates.push({ id: req.body.user_id, from: c.max_budget, to: req.body.max_budget });
+  c.max_budget = req.body.max_budget;
+  res.json({ user_id: req.body.user_id, litellm_budget_table: { max_budget: c.max_budget } });
+});
 export function startLitellm(port) {
   return new Promise((r) => {
     const s = ll.listen(port, () => r(s));

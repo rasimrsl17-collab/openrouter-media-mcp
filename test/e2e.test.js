@@ -8,7 +8,7 @@ import assert from 'node:assert/strict';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { execFileSync } from 'node:child_process';
-import { start, seen, startLitellm, customers, litellmSeen, startPostForMe, pfm, pfmSeen, sttSeen, musicSeen, startPexels, pexelsSeen } from './mock-openrouter.js';
+import { start, seen, startLitellm, customers, litellmSeen, budgetUpdates, startPostForMe, pfm, pfmSeen, sttSeen, musicSeen, startPexels, pexelsSeen } from './mock-openrouter.js';
 import sharp from 'sharp';
 const sharpMeta = (b) => sharp(b).metadata();
 
@@ -301,6 +301,16 @@ try {
   // remaining after n images = 0.25 - 0.06n; the next one needs 0.12 -> 0.07 < 0.12 after n = 3
   assert.equal(generated, 3, `expected 3 images, got ${generated}`);
   ok('credit is deducted per image (cost x 1.5) until the estimate no longer fits (3 images)');
+
+  // media spend is moved into LiteLLM: max_budget drops by what was charged, so chat sees the same balance
+  for (let i = 0; i < 50 && Math.abs(customers.get('user-C').max_budget - 0.07) > 1e-6; i++) await new Promise((r) => setTimeout(r, 100));
+  assert.ok(Math.abs(customers.get('user-C').max_budget - 0.07) < 1e-6, 'LiteLLM max_budget: ' + customers.get('user-C').max_budget);
+  assert.ok(budgetUpdates.filter((u) => u.id === 'user-C').length >= 1);
+  const stC = JSON.parse(fs.readFileSync(path.join(tmp, 'state', 'state.json'), 'utf8'));
+  assert.ok(Math.abs(stC.mediaSynced['user-C'] - 0.18) < 1e-6, 'synced ' + stC.mediaSynced['user-C']);
+  r = await cC.callTool({ name: 'generate_image', arguments: { prompt: 'still no' } });
+  assert.ok(r.isError && /Not enough credit/.test(r.content[0].text), 'not counted twice, still blocked');
+  ok('media spend moved into LiteLLM (max_budget 0.25 -> 0.07), counted once');
 
   // parallel calls cannot overspend: user-P has room for exactly one 0.12 estimate
   customers.set('user-P', { spend: 0, max_budget: 0.15 });

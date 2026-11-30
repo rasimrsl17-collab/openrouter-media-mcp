@@ -82,6 +82,7 @@ function load() {
   }
   state.usage ??= {}; // { "2026-11-26": { "<userId>": { image: 3, video: 1, tts: 0 } } }
   state.media ??= {}; // { "<userId>": total USD this server charged for media (never reset) }
+  state.mediaSynced ??= {}; // { "<userId>": part of `media` already taken off the user's LiteLLM max_budget }
   state.jobs ??= {}; // { "<jobId>": { userId, model, createdAt, fileName?, url? } }
   return state;
 }
@@ -172,12 +173,40 @@ export function getMediaSpend(userId) {
   return load().media[userId] ?? 0;
 }
 
+const spendListeners = [];
+/** Called with the user id after every media charge or refund (budget.js moves it to LiteLLM). */
+export function onMediaSpend(fn) {
+  spendListeners.push(fn);
+}
+
 /** Adds (or, with a negative amount, refunds) media spend. The total never goes below 0. */
 export function addMediaSpend(userId, usd) {
   const s = load();
   s.media[userId] = Math.max(0, (s.media[userId] ?? 0) + usd);
   save();
+  for (const fn of spendListeners) {
+    try {
+      fn(userId);
+    } catch {}
+  }
   return s.media[userId];
+}
+
+/** Media spend already taken off the user's LiteLLM budget. */
+export function getMediaSynced(userId) {
+  return load().mediaSynced[userId] ?? 0;
+}
+
+export function addMediaSynced(userId, usd) {
+  const s = load();
+  s.mediaSynced[userId] = Math.round(((s.mediaSynced[userId] ?? 0) + usd) * 1e6) / 1e6;
+  save();
+}
+
+/** Users whose media spend is not fully moved to LiteLLM yet. */
+export function usersWithUnsyncedSpend() {
+  const s = load();
+  return Object.keys(s.media).filter((u) => Math.abs((s.media[u] ?? 0) - (s.mediaSynced[u] ?? 0)) >= 0.0001);
 }
 
 export function rememberJob(jobId, info) {

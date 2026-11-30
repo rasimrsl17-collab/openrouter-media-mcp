@@ -72,7 +72,21 @@ async def main():
                 check(d["state"] == "done", f"remotion render: {json.dumps(d)[:1500]}")
                 print("   video:", d["result"]["output"])
             d, _ = await call(s, "studio_spend", {})
-            check(d["total_usd"] > 0, f"spend recorded {d}")
+            check(abs(d["total_usd"] - 0.06) < 1e-6, f"spend recorded with markup 1.5 {d}")
+            info = {}
+            for _ in range(30):
+                info = json.loads(urllib.request.urlopen(urllib.request.Request(
+                    "http://127.0.0.1:4778/customer/info?end_user_id=user-1",
+                    headers={"Authorization": "Bearer cust-key"})).read())
+                if abs(info["litellm_budget_table"]["max_budget"] - 9.94) < 1e-6:
+                    break
+                await asyncio.sleep(0.2)
+            check(abs(info["litellm_budget_table"]["max_budget"] - 9.94) < 1e-6, f"LiteLLM max_budget lowered: {info}")
+    async with streamablehttp_client(URL, headers={**HDR, "X-User-ID": "user-free"}) as (rd, wr, _):
+        async with ClientSession(rd, wr) as s:
+            await s.initialize()
+            d, _ = await call(s, "run_tool", {"name": "openrouter_image", "inputs": {"prompt": "x"}})
+            check(d.get("success") is False and "free plan" in d["error"], f"free plan refused: {d}")
     print(f"ALL {ok} CHECKS PASSED")
 
 

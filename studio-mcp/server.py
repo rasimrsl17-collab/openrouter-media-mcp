@@ -59,6 +59,10 @@ KIND_OF_TOOL = {"openrouter_video": "ai_video", "openrouter_image": "ai_image", 
 DAILY_USD = float(os.environ.get("STUDIO_MAX_USD_PER_DAY", "0") or 0)
 LITELLM_URL = os.environ.get("LITELLM_URL", "").rstrip("/")
 LITELLM_KEY = os.environ.get("LITELLM_CUSTOMER_KEY", "")
+COST_MARKUP = float(os.environ.get("COST_MARKUP", "1") or 1)
+# lower the customer's LiteLLM max_budget by studio spend, so chat, media and studio share one balance
+SYNC_SPEND = os.environ.get("LITELLM_SYNC_MEDIA_SPEND", "true") != "false" and \
+    os.environ.get("BUDGET_DISABLED", "") != "true"
 MAX_IMPORT_MB = int(os.environ.get("STUDIO_MAX_IMPORT_MB", "300"))
 COMPOSER = OM_DIR / "remotion-composer"
 
@@ -165,6 +169,7 @@ def _ledger() -> dict:
 def add_spend(user_id: str, usd: float) -> None:
     if not usd or usd <= 0:
         return
+    usd = usd * COST_MARKUP
     with _ledger_lock:
         led = _ledger()
         day = time.strftime("%Y-%m-%d")
@@ -174,6 +179,70 @@ def add_spend(user_id: str, usd: float) -> None:
             if d < time.strftime("%Y-%m-%d", time.gmtime(time.time() - 40 * 86400)):
                 del led["days"][d]
         LEDGER.write_text(json.dumps(led))
+    sync_spend_later(user_id)
+
+
+def unsynced(user_id: str) -> float:
+    led = _ledger()
+    return max(0.0, led["total"].get(user_id, 0) - led.get("synced", {}).get(user_id, 0))
+
+
+_sync_off = ""
+_sync_locks: dict[str, threading.Lock] = {}
+
+
+def _customer(user_id: str) -> dict | None:
+    r = requests.get(f"{LITELLM_URL}/customer/info", params={"end_user_id": user_id},
+                     headers={"Authorization": f"Bearer {LITELLM_KEY}"}, timeout=8)
+    if r.status_code in (400, 404):
+        return None
+    r.raise_for_status()
+    return r.json()
+
+
+def sync_spend(user_id: str) -> None:
+    """Move studio spend not yet in LiteLLM into it by lowering the customer's max_budget."""
+    global _sync_off
+    if not (SYNC_SPEND and LITELLM_URL and LITELLM_KEY) or _sync_off:
+        return
+    lock = _sync_locks.setdefault(user_id, threading.Lock())
+    with lock:
+        delta = round(unsynced(user_id), 6)
+        if delta < 0.0001:
+            return
+        try:
+            j = _customer(user_id)
+            if j is None:
+                return
+            budget = float((j.get("litellm_budget_table") or {}).get("max_budget", j.get("max_budget")) or 0)
+            new = round(max(0.0, budget - delta), 6)
+            r = requests.post(f"{LITELLM_URL}/customer/update", json={"user_id": user_id, "max_budget": new},
+                              headers={"Authorization": f"Bearer {LITELLM_KEY}"}, timeout=8)
+            if r.status_code in (401, 403):
+                _sync_off = f"LiteLLM refused /customer/update (HTTP {r.status_code})"
+                print("[studio] " + _sync_off, flush=True)
+                return
+            r.raise_for_status()
+            with _ledger_lock:
+                led = _ledger()
+                led.setdefault("synced", {})[user_id] = round(led.get("synced", {}).get(user_id, 0) + delta, 6)
+                LEDGER.write_text(json.dumps(led))
+            print(f"[studio] {user_id}: ${delta:.4f} moved to LiteLLM (max_budget {budget:.4f} -> {new:.4f})", flush=True)
+        except Exception as err:  # noqa: BLE001  retried by the loop
+            print(f"[studio] spend sync failed for {user_id}: {err}", flush=True)
+
+
+def sync_spend_later(user_id: str) -> None:
+    threading.Thread(target=sync_spend, args=(user_id,), daemon=True).start()
+
+
+def sync_loop() -> None:
+    while True:
+        time.sleep(60)
+        led = _ledger()
+        for uid in list(led["total"]):
+            if unsynced(uid) >= 0.0001:
+                sync_spend(uid)
 
 
 def count_today(user_id: str, kind: str) -> int:
@@ -217,6 +286,10 @@ def check_credit(user_id: str, estimate: float) -> str | None:
     """None if the user may spend `estimate` USD; otherwise the reason."""
     if estimate <= 0:
         return None
+    estimate = estimate * COST_MARKUP
+    with _jobs_lock:
+        inflight = sum(float(j.get("estimate_usd") or 0) * COST_MARKUP for j in _jobs.values()
+                       if j["user"] == user_id and j["state"] in ("queued", "running"))
     if DAILY_USD and spend_today(user_id) + estimate > DAILY_USD:
         return f"daily studio limit reached (${DAILY_USD:.2f}/day)"
     if LITELLM_URL and LITELLM_KEY:
@@ -233,7 +306,9 @@ def check_credit(user_id: str, estimate: float) -> str | None:
             budget = (j.get("litellm_budget_table") or {}).get("max_budget", j.get("max_budget")) or 0
             if j.get("blocked"):
                 return "account is blocked"
-            left = float(budget) - float(j.get("spend") or 0) - _ledger()["total"].get(user_id, 0)
+            if isinstance(j.get("models"), list) and j["models"]:
+                return "free plan: studio media needs paid credit"
+            left = float(budget) - float(j.get("spend") or 0) - unsynced(user_id) - inflight
             if left < estimate:
                 return f"not enough credit (${max(left, 0):.2f} left, about ${estimate:.2f} needed)"
         except Exception as err:  # noqa: BLE001
@@ -852,4 +927,5 @@ if __name__ == "__main__":
     if not SECRET:
         sys.exit("MCP_SHARED_SECRET is required")
     threading.Thread(target=registry, daemon=True).start()  # warm the tool list
+    threading.Thread(target=sync_loop, daemon=True).start()
     uvicorn.run(build_app(), host="0.0.0.0", port=PORT, log_level="warning")

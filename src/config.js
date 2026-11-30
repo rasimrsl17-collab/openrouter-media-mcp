@@ -62,6 +62,8 @@ export const config = {
   // customer id = X-User-ID) - what this server already charged for media.
   litellmUrl: (process.env.LITELLM_URL || '').replace(/\/$/, ''),
   litellmCustomerKey: process.env.LITELLM_CUSTOMER_KEY || '', // key allowed ONLY to call /customer/info
+  // lower the customer's LiteLLM max_budget by media spend, so chat and media share one balance
+  litellmSyncSpend: process.env.LITELLM_SYNC_MEDIA_SPEND !== 'false',
   budgetDisabled: process.env.BUDGET_DISABLED === 'true', // never use in production
   costMarkup: num('COST_MARKUP', 1), // charged = OpenRouter cost x markup
   // Used only to refuse a call up front, and as the charge when OpenRouter reports no cost (speech).

@@ -21,7 +21,7 @@ import { z } from 'zod';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { config, validateConfig } from './config.js';
-import { reserve } from './budget.js';
+import { reserve, startSpendSync } from './budget.js';
 import * as or from './openrouter.js';
 import {
   initStorage,
@@ -2170,6 +2170,7 @@ httpServer.headersTimeout = 120_000;
 clips.recoverSources();
 longform.recoverLongs((job) => consumeQuota(job.userId, 'long', -1));
 story.recoverStories((job) => consumeQuota(job.userId, 'story', -1));
+startSpendSync();
 setInterval(() => {
   clips.cleanupSources();
   const n = cleanupOldMedia();
