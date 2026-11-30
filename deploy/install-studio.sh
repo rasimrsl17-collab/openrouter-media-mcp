@@ -51,7 +51,7 @@ NET="$(docker inspect "$API_CONTAINER" --format '{{range $k, $v := .NetworkSetti
 docker rm -f "$NAME" >/dev/null 2>&1 || true
 docker run -d --name "$NAME" --network "$NET" \
   --env-file "$MCP_DIR/.env" \
-  -e PORT=3600 -e PUBLIC_BASE_URL="$STUDIO_PUBLIC" \
+  -e PORT=3600 -e PUBLIC_BASE_URL="$STUDIO_PUBLIC" -e MEDIA_MCP_URL=http://openrouter-media:3400/mcp \
   --memory "$MEM" --shm-size 1g \
   -v studio-data:/data/studio \
   --restart unless-stopped \
@@ -112,6 +112,16 @@ if "studio-mcp:3600" not in re.sub(r"url: http://studio-mcp:3600/mcp", "", text)
     lines.insert(al[0] + 1, f'{ind}- "studio-mcp:3600"')
     text = "\n".join(lines)
     print("allowedAddresses-ə studio-mcp:3600 əlavə edildi")
+# agents use ONE server: openrouter-media is served through studio, so its own entry is removed
+lines = text.split("\n")
+s = next((i for i, l in enumerate(lines) if re.match(r"^  openrouter-media:\s*$", l)), None)
+if s is not None:
+    e = s + 1
+    while e < len(lines) and (lines[e].startswith("    ") or not lines[e].strip()):
+        e += 1
+    del lines[s:e]
+    text = "\n".join(lines)
+    print("mcpServers.openrouter-media silindi (alətləri indi studio-dadır)")
 with open(path, "r+", encoding="utf-8") as f:
     f.seek(0); f.write(text); f.truncate()
 PY

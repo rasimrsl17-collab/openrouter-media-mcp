@@ -122,7 +122,9 @@ server_block = [
     "    serverInstructions: false",
 ]
 
-if re.search(r"^  openrouter-media:\s*$", text, re.M):
+if re.search(r"^  studio:\s*$", text, re.M) and not re.search(r"^  openrouter-media:\s*$", text, re.M):
+    print("openrouter-media studio vasitəsilə işləyir — librechat.yaml-a əlavə edilmədi")
+elif re.search(r"^  openrouter-media:\s*$", text, re.M):
     # migrate v1 config: X-User-ID under `headers` blocks startup tool discovery
     old = '\n      X-User-ID: "{{LIBRECHAT_USER_ID}}"'
     if old in text and "\n    requestHeaders:" + old not in text:

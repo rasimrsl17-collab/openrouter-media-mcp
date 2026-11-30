@@ -26,7 +26,9 @@ from urllib.parse import quote, unquote
 import anyio
 import requests
 import uvicorn
-from mcp.server.fastmcp import Context, FastMCP
+from mcp.server.fastmcp import Context
+
+from media_proxy import MediaProxy, StudioMCP
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.requests import Request
 from starlette.responses import FileResponse, JSONResponse, PlainTextResponse, Response
@@ -522,13 +524,22 @@ ORDER (always):
 3. Call job_status until state is done or failed. Only then answer the user, with the final video link.
    Never stop after plan_video: a plan is not a result. (run_tool / remotion_render are for special edits.)
 
+PUBLISHING / AFTER THE VIDEO: social_list_accounts, social_connect_account, social_publish, social_post_status,
+social_list_scheduled, social_cancel_post, make_thumbnail, transcribe_video, get_video_transcript, cut_clips.
+Give them studio links directly (they are imported automatically).
+
 Docs: read_doc("AGENT_GUIDE.md"), list_docs("pipeline_defs"), skills via read_doc. list_tools / tool_info for tools.
 Paths are relative to the user's studio folder. Busy server: jobs wait in a queue (queue_position); just call
 job_status again. Never start the same job twice.
 """
 
-mcp = FastMCP("studio", instructions=INSTRUCTIONS, stateless_http=True, json_response=True,
-              host="0.0.0.0", port=PORT, streamable_http_path="/mcp")
+mcp = StudioMCP("studio", instructions=INSTRUCTIONS, stateless_http=True, json_response=True,
+                host="0.0.0.0", port=PORT, streamable_http_path="/mcp")
+# publishing, transcripts, clips and thumbnails come from openrouter-media, served under studio
+MEDIA_MCP_URL = os.environ.get("MEDIA_MCP_URL", "http://openrouter-media:3400/mcp").strip()
+if MEDIA_MCP_URL.lower() not in ("", "none", "off"):
+    mcp.proxy = MediaProxy(MEDIA_MCP_URL, SECRET, [f"{PUBLIC_BASE}/files/"], {"import_media", "list_media_models"})
+mcp.user_of = current_user
 
 def threaded(fn):
     """Run a blocking tool in a worker thread. FastMCP runs sync tools on the event loop, which would freeze

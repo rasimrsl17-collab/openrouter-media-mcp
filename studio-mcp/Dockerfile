@@ -29,7 +29,7 @@ WORKDIR /app
 COPY requirements.txt ./
 RUN pip install --no-cache-dir -r requirements.txt
 COPY om_tools/openrouter ${OM_DIR}/tools/openrouter
-COPY server.py runner.py producer.py ./
+COPY server.py runner.py producer.py media_proxy.py ./
 
 RUN useradd -m -u 10001 studio && mkdir -p /data/studio && chown -R studio /data/studio ${OM_DIR}
 USER studio
