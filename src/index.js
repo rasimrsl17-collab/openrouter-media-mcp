@@ -46,6 +46,7 @@ import * as longform from './longform.js';
 import { importMedia } from './imports.js';
 import { mouthCues, mouthOpenAt } from './lipsync.js';
 import { findStockVideo, StockError } from './stock.js';
+import * as story from './story.js';
 
 const PCM_ONLY_PREFIXES = ['google/gemini', 'heygen/']; // per OpenRouter TTS docs: these return only pcm
 const TERMINAL = new Set(['completed', 'failed', 'cancelled', 'expired']);
@@ -77,8 +78,10 @@ function cancelRunning(userId, requestId) {
 
 function stoppable(server, userId) {
   const register = server.registerTool.bind(server);
-  server.registerTool = (name, def, handler) =>
-    register(name, def, (args, extra) => {
+  server.handlers = {};
+  server.registerTool = (name, def, handler) => {
+    server.handlers[name] = handler; // make_story_video runs the other tools in-process
+    return register(name, def, (args, extra) => {
       const ac = new AbortController();
       const key = runKey(userId, extra?.requestId);
       running.set(key, ac);
@@ -102,6 +105,7 @@ function stoppable(server, userId) {
         if (running.get(key) === ac) running.delete(key);
       });
     });
+  };
   return server;
 }
 
@@ -1436,6 +1440,148 @@ function buildServer(userId) {
     };
   }
 
+  // ----- Creator Studio: animated story, produced end to end by code -----
+  if (config.limitStoriesPerDay > 0 && config.limitAnimationsPerDay > 0 && config.imageModels.length && config.ttsModels.length) {
+    const storyReply = (job) => {
+      if (!job) return fail('Unknown job_id. Start again with make_story_video.');
+      const stageI = story.STAGES.indexOf(job.stage);
+      const done = job.progress.slice(-3).join(' · ');
+      const checks = job.checks.length ? `\nChecks: ${job.checks.join(' | ')}` : '';
+      if (job.status === 'running') {
+        return {
+          content: [
+            text(
+              `Still working on "${job.title}": step ${stageI + 1}/${story.STAGES.length} (${job.stage}). ${done}${checks}\n` +
+                `Tell the user in one short line, then call get_story_video with job_id ${job.id} again right away.${AUTO}`,
+            ),
+          ],
+        };
+      }
+      if (job.status === 'failed') {
+        return fail(`The video could not be finished: ${job.error}${checks}\nTell the user plainly what went wrong. Do not retry unless they ask.`);
+      }
+      const r = job.result;
+      return {
+        content: [
+          text(
+            `Video ready: "${job.title}" (${r.seconds.toFixed(1)}s, 1080x1920). Show it by placing the UI Resource Marker given below in ` +
+              `your reply and give the download link. Use this exact link as video_url when publishing: ${r.url}${checks}`,
+          ),
+          playerResource('video', r.url.split('/').pop().split('.')[0], r.url, 'video/mp4'),
+        ],
+      };
+    };
+
+    const id = z.string().min(1).max(20).regex(/^[A-Za-z0-9_-]+$/, 'letters, digits, - or _');
+    server.registerTool(
+      'make_story_video',
+      {
+        title: 'Make an animated story video (all steps)',
+        description:
+          'Makes a complete 9:16 animated cartoon story (characters, voice, music, animation, captions) from YOUR story plan. ' +
+          'This is the ONLY tool you need for an animated story: do not call generate_image, generate_speech, animate_scene or ' +
+          'assemble_short yourself. You write the creative plan; the server draws, records, animates, checks every step and ' +
+          'retries by itself. One line = one scene (one short sentence of narration or dialogue). Returns a job_id: then call ' +
+          'get_story_video until the video is ready.',
+        inputSchema: {
+          title: z.string().min(1).max(80).describe('Short title shown at the start'),
+          language: z.string().min(2).max(10).optional().describe('Language code of the lines, e.g. az, tr, en (for captions)'),
+          style: z
+            .string()
+            .max(300)
+            .optional()
+            .describe('Visual style words for every picture (leave out for a colourful 2D cartoon storybook style)'),
+          characters: z
+            .array(
+              z.object({
+                id,
+                name: z.string().min(1).max(40),
+                look: z
+                  .string()
+                  .min(15)
+                  .max(400)
+                  .describe('Full visual description: age, body, face, hair, every piece of clothing with colours. No green clothes.'),
+              }),
+            )
+            .min(1)
+            .max(3),
+          places: z
+            .array(z.object({ id, look: z.string().min(10).max(300).describe('What the place looks like (no people in it)') }))
+            .min(1)
+            .max(4),
+          lines: z
+            .array(
+              z.object({
+                text: z.string().min(2).max(220).describe('The sentence spoken in this scene (narration or a character speaking)'),
+                place: id.describe('id of the place'),
+                actor: id.optional().describe('id of the character who acts in this scene'),
+                action: z.enum(animate.MOTIONS).optional().describe('What the actor does'),
+                speaker: id.optional().describe('id of the character who SAYS this line (leave out for the narrator)'),
+                with: z.array(id).max(2).optional().describe('Other characters standing in the scene'),
+                camera: z.enum(animate.CAMERAS).optional().describe('Leave out to let the server choose'),
+              }),
+            )
+            .min(3)
+            .max(14),
+          music: z.string().max(120).optional().describe('Music mood, e.g. "playful folk", or "none"'),
+          voice: z.string().max(60).optional().describe('Voice id from list_media_models (leave out for the default voice)'),
+          voice_style: z.string().max(200).optional().describe('How to read, e.g. "calm, warm storyteller"'),
+        },
+      },
+      async (args) => {
+        const bad = story.checkPlan(args, { motions: animate.MOTIONS, cameras: animate.CAMERAS });
+        if (bad) return fail(bad);
+        const q = checkQuota(userId, 'story', 1);
+        if (!q.ok) return quotaError('story video', q);
+        const busy = story.activeStoryFor(userId);
+        if (busy) return fail(`A story video is already being made (job_id ${busy.id}). Call get_story_video with that job_id.`);
+        const hold = await reserve(userId, story.estimateCost(args));
+        if (!hold.ok) return fail(hold.message);
+        hold.release(); // each step is charged by its own tool; this only checks the credit up front
+        consumeQuota(userId, 'story', 1);
+        const tools = {
+          musicLibrary: listMusic(),
+          call: (name, a) => {
+            const h = server.handlers[name];
+            if (!h) return { isError: true, content: [text(`The ${name} tool is turned off on this server.`)] };
+            return h(a, {});
+          },
+        };
+        const job = story.startStory({
+          userId,
+          plan: args,
+          tools,
+          onDone: (j) => {
+            if (j.status === 'failed') consumeQuota(userId, 'story', -1);
+            logUsage({ kind: 'story', userId, status: j.status, seconds: j.result?.seconds, checks: j.checks.length });
+          },
+        });
+        return {
+          content: [
+            text(
+              `Story video started (job_id: ${job.id}). It takes a few minutes. Tell the user in one short line, then call ` +
+                `get_story_video with this job_id right away.${AUTO}`,
+            ),
+          ],
+        };
+      },
+    );
+
+    server.registerTool(
+      'get_story_video',
+      {
+        title: 'Get the animated story video',
+        description: 'Waits for a make_story_video job and returns the finished video (or its progress). Keep calling it until ready.',
+        inputSchema: { job_id: z.string().describe('job_id from make_story_video') },
+      },
+      async (args, ctx) => {
+        const job = story.readStory(args.job_id);
+        if (!job || job.userId !== userId) return storyReply(null);
+        return storyReply(await story.waitStory(job.id, config.longWaitSeconds, ctx?.signal));
+      },
+    );
+  }
+
   // ----- Creator Studio: cutout animation (no video model) -----
   if (config.limitAnimationsPerDay > 0) {
     server.registerTool(
@@ -2023,6 +2169,7 @@ httpServer.headersTimeout = 120_000;
 
 clips.recoverSources();
 longform.recoverLongs((job) => consumeQuota(job.userId, 'long', -1));
+story.recoverStories((job) => consumeQuota(job.userId, 'story', -1));
 setInterval(() => {
   clips.cleanupSources();
   const n = cleanupOldMedia();

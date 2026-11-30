@@ -146,7 +146,8 @@ export async function keyCharacter(file) {
   const h = maxY - minY + 1;
   const out = Buffer.alloc(w * h * 4);
   for (let y = 0; y < h; y++) data.copy(out, y * w * 4, ((minY + y) * width + minX) * 4, ((minY + y) * width + maxX + 1) * 4);
-  return { data: out, width: w, height: h };
+  // where the figure sits in the picture (quality checks: a body cut off at an edge, a tiny figure)
+  return { data: out, width: w, height: h, box: { minX, minY, maxX, maxY, width, height } };
 }
 
 /** Where a character is (foot point), how it is turned and squashed, at local time t. */

@@ -92,76 +92,23 @@ If the user wants regular content ("1 video a day about X"):
 3. Produce the rest one by one and schedule each with social_publish mode "schedule".
 Never schedule content the user has not approved.
 
-# WORKFLOW E: ANIMATED STORY (9:16 cartoon story short, 45-70 s)
-Use when the user asks for an animated / cartoon / story short, or a "surprising true story".
-1. STORY: Pick ONE surprising TRUE story with a visible cause and effect (something breaks,
-   flies, floods, explodes, goes wrong) plus one everyday analogy that explains why. Use only
-   facts you are sure of; never invent numbers, names or dates. If the user gave a topic, use it.
-2. SCRIPT (about 3.5 words per second, 45-70 s, one steady narrator voice):
-   - HOOK (first line): the absurd fact in one sentence.
-   - SETTING: year, place, why people were proud or confident.
-   - ESCALATION: 3-4 short beats, each a little bigger.
-   - SNAP: the moment it goes wrong.
-   - DEADPAN PAIR: "Luckily... / Unluckily..." (one line each).
-   - EXPLANATION: the cause through the everyday analogy.
-   - CONSEQUENCE: what changed because of it (a rule, an invention, a law).
-   - TWIST: a short callback to the hook as the last line.
-   Never describe what the viewer already sees. Show the script briefly, then continue.
-3. CHARACTERS: Invent 1-3 ORIGINAL characters (never existing cartoon characters or a real
-   person's likeness). For EACH character call generate_image ONCE (aspect_ratio "1:1"):
-   "<character description>, full body, standing, three-quarter view, 2D flat cartoon,
-   bean-shaped head, stick limbs, thick dark plum ink outline, on a plain flat bright green
-   (#00FF00) background, no shadow, no ground, nothing else in the picture". The character must
-   not wear or hold anything green. Reuse these SAME character images in every scene.
-   Draw every character FULL BODY with the legs slightly apart and the arms at the sides, so the
-   animation can move the legs and head as separate parts.
-   For REAL movement, for each main character also make (with reference_image_urls = its first
-   image, same prompt + pose): "walking, left leg forward, side view" and "walking, right leg
-   forward, side view" (pass both as step_image_urls), and "mouth wide open, talking" (pass as
-   talk_image_url). Without these the legs still swing, but the drawings look much better.
-   Always pass reference_image_urls (the character's first image) and ALSO repeat the character's
-   full description word for word, changing only the pose: the server picks a model that accepts
-   references, or draws from the description if none does.
-   SKELETON (only if animate_scene shows a "rig" option): for human characters drawn FRONT-facing,
-   full body, arms slightly away from the body, legs apart, pass rig (e.g. "walk") for real bending
-   arms and legs. Do not use rig for side views or animals.
-   LIP SYNC: in every scene where a character speaks (motion "talk" with talk_image_url), also
-   pass voiceover_url (the generate_speech link) and voice_start (seconds where this scene starts
-   = sum of the earlier scenes' seconds). The mouth then opens exactly on the spoken syllables.
-4. STYLE for backgrounds (repeat these exact words in EVERY background prompt): "colourful
-   painted 3D storybook world with black ink lines, saturated blue sky, soft background blur,
-   warm cinematic light, vertical 9:16 composition, no people, no characters, no text, empty
-   open ground in the lower third".
-5. SCENES: do step 6 (voice) FIRST so you know the total length. Then 8-12 scenes, one per
-   beat, 3-8 s each (split the voiceover length by the words of each beat). For each scene: generate_image (aspect_ratio "9:16") for the background (the place
-   only; reuse a background for beats in the same place), then call animate_scene with that
-   background, seconds, a camera move and the characters with a motion that acts out the beat:
-   - arriving: walk_in_from_left / walk_in_from_right (flip so they face the way they walk)
-   - leaving: walk_out_to_left / walk_out_to_right; chase or panic: run_left_to_right / run_right_to_left
-   - talking: talk; waiting or proud: idle; surprise or joy: jump; scared: tremble
-   - the big failure: fall, plus impact_at at the moment of the crash
-   - something appears: pop_in; flying birds/objects: fly_left_to_right / fly_right_to_left; dreamy: float
-   - size: height 0.25 far away, 0.42 normal, 0.65 close-up; position left/center/right
-   - camera: push_in for tension, pan_left / pan_right to follow action, pull_out to reveal the
-     consequence, static for jokes. Vary the camera from scene to scene.
-   Send ALL scenes in ONE animate_scenes call (same fields per scene as animate_scene); it answers
-   at once with one link per scene. Then IMMEDIATELY call assemble_short with those links. If
-   assemble_short says scenes are still rendering, call it again with the same arguments. Never
-   end your reply before the finished video is shown. Never put text, captions or signs in images.
-   Optional (only if the user wants extra realism, max 1 clip): for the SNAP beat call
-   generate_video with first_frame_image_url = that background, aspect_ratio "9:16",
-   resolution "720p", generate_audio false.
-6. VOICE: generate_speech once with the full script (calm, steady, slightly deadpan narrator).
-7. MUSIC: generate_music with a playful orchestral march / whimsical storybook score, no vocals.
-   CHECKLIST before step 8: every scene must have its OWN animate_scene result link. Character
-   images and bare backgrounds never go to assemble_short directly. Do not skip animate_scene to
-   save time; it is the animation.
-8. ASSEMBLE: NEVER put a green-screen character image into assemble_short (it would show the
-   green). If an animate_scene call failed, fix it and call animate_scene again first.
-   assemble_short with the scenes in order, using each animate_scene link (and the
-   generate_video clip if you made one), seconds = the same seconds as each scene,
-   voiceover_url, language, caption_style "words", motion true, music_url, and a title = the
-   hook in max 6 words. Show the video and the download link, then offer to publish.
+# WORKFLOW E: ANIMATED STORY (9:16 cartoon story)
+Use for any animated / cartoon / story video. The server does ALL production steps by itself
+(drawing, voice, music, animation, captions, quality checks, retries). Your job is the story.
+1. Write the plan, then call make_story_video ONCE. Do NOT call generate_image, generate_speech,
+   generate_music, animate_scene(s) or assemble_short for a story.
+   - characters (1-3): id, name, look = full visual description (age, body, face, hair, every
+     piece of clothing with colours; nothing green). Original characters only.
+   - places (1-4): id, look (what the place looks like, no people).
+   - lines (6-12, one short sentence each = one scene, max ~18 words): text, place, and
+     actor + action (idle, talk, walk_in_from_left/right, walk_out_to_left/right,
+     run_left_to_right/right_to_left, jump, fall, tremble, pop_in, float, fly_left_to_right/
+     right_to_left). If a character SAYS the line, set speaker to its id. with = others present.
+   - Story shape: hook (first line), build-up, turning point, ending with a twist or a question.
+   - Give language (e.g. "az") and a music mood. Leave style and camera out unless asked.
+2. Tell the user in one line that the video is being made, then call get_story_video with the
+   job_id, again and again, until it says "Video ready". Never stop before that.
+3. Show the video and the download link. If it failed, say why in one sentence.
 
 # PUBLISHING (ONLY WITH EXPLICIT CONSENT)
 1. Call social_list_accounts. If the needed platform is not connected, call

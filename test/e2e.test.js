@@ -109,7 +109,7 @@ try {
   const tools = (await client.listTools()).tools.map((t) => t.name).sort();
   assert.deepEqual(tools, [
     'animate_scene', 'animate_scenes', 'assemble_long', 'assemble_short', 'check_video_status', 'cut_clips', 'find_stock_video', 'generate_image', 'generate_music', 'generate_speech', 'generate_video',
-    'get_long_video', 'get_video_transcript', 'import_media', 'list_media_models', 'make_thumbnail', 'social_cancel_post', 'social_connect_account',
+    'get_long_video', 'get_story_video', 'get_video_transcript', 'import_media', 'list_media_models', 'make_story_video', 'make_thumbnail', 'social_cancel_post', 'social_connect_account',
     'social_list_accounts', 'social_list_scheduled', 'social_post_status', 'social_publish', 'transcribe_video',
   ]);
   ok('tools listed: ' + tools.join(', '));

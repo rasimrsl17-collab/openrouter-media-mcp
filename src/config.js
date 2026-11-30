@@ -113,6 +113,7 @@ export const config = {
   longWaitSeconds: int('LONG_WAIT_SECONDS', 240), // how long one tool call waits for a render
   longFps: int('LONG_FPS', 25),
   limitAnimationsPerDay: int('LIMIT_ANIMATIONS_PER_DAY', 150), // animate_scene (CPU only)
+  limitStoriesPerDay: int('LIMIT_STORIES_PER_DAY', 5), // make_story_video (0 = off)
   limitThumbnailsPerDay: int('LIMIT_THUMBNAILS_PER_DAY', 30), // 0 disables make_thumbnail
   // free stock video (Pexels); the tool is off without a key
   pexelsApiKey: (process.env.PEXELS_API_KEY || '').trim(),

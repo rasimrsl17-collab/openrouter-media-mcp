@@ -5,6 +5,8 @@ import express from 'express';
 import sharp from 'sharp';
 
 const app = express();
+// a real 1.4 s spoken-like mp3 for story lines
+const storyMp3 = execFileSync('ffmpeg', ['-loglevel', 'error', '-f', 'lavfi', '-i', "aevalsrc='0.4*sin(2*PI*220*t)*gt(sin(2*PI*3*t),0)':s=22050:d=1.4", '-ac', '1', '-f', 'mp3', 'pipe:1']);
 app.use(express.json({ limit: '5mb' }));
 export const seen = [];
 
@@ -15,6 +17,24 @@ app.use((req, res, next) => {
 });
 
 const png = await sharp({ create: { width: 64, height: 64, channels: 3, background: '#cc5500' } }).png().toBuffer();
+// story pictures: a figure on green (whole body, or cut off at the top), and a background
+const figure = (cut, mouth) =>
+  sharp(
+    Buffer.from(`<svg xmlns="http://www.w3.org/2000/svg" width="540" height="960"><rect width="540" height="960" fill="#00ff00"/>
+      <g transform="translate(0,${cut ? -200 : 0})">
+      <circle cx="270" cy="250" r="80" fill="#f2d0a4" stroke="#222" stroke-width="8"/>
+      ${mouth ? '<ellipse cx="270" cy="285" rx="26" ry="18" fill="#300"/>' : '<line x1="245" y1="285" x2="295" y2="285" stroke="#222" stroke-width="6"/>'}
+      <rect x="190" y="335" width="160" height="250" rx="30" fill="#3366cc" stroke="#222" stroke-width="8"/>
+      <rect x="205" y="575" width="50" height="260" fill="#333"/><rect x="285" y="575" width="50" height="260" fill="#333"/></g></svg>`),
+  )
+    .png()
+    .toBuffer();
+const charPng = await figure(false, false);
+const charTalkPng = await figure(false, true);
+const charCutPng = await figure(true, false);
+const bgPng = await sharp({ create: { width: 540, height: 960, channels: 3, background: '#88bbee' } }).png().toBuffer();
+export const storyImages = [];
+
 // a large image (> 8 MB as PNG) to exercise the preview downscaler
 const bigPng = await sharp({
   create: { width: 3000, height: 3000, channels: 3, noise: { type: 'gaussian', mean: 128, sigma: 60 } },
@@ -29,7 +49,19 @@ app.post('/images', async (req, res) => {
   if (req.body.input_references && (req.body.model === 'google/gemini-3.1-flash-image' || req.body.prompt.includes('NOREF'))) {
     return res.status(400).json({ error: { message: 'This model does not support input references', code: 400 } });
   }
-  const buf = req.body.prompt.includes('BIG') ? bigPng : png;
+  let buf = req.body.prompt.includes('BIG') ? bigPng : png;
+  const pr = req.body.prompt;
+  if (pr.includes('One single character')) {
+    // RETRYME: the first try comes back cut off at the top, the stricter retry is fine
+    buf = pr.includes('RETRYME') && !pr.includes('ONE flat bright green colour') ? charCutPng : charPng;
+    storyImages.push(buf === charCutPng ? 'cut' : 'character');
+  } else if (pr.includes('Exactly the same character')) {
+    buf = charTalkPng;
+    storyImages.push('talk');
+  } else if (pr.includes('Background scene')) {
+    buf = bgPng;
+    storyImages.push('background');
+  }
   const n = req.body.n ?? 1;
   res.json({
     created: 1748372400,
@@ -104,6 +136,7 @@ app.post('/audio/speech', (req, res) => {
   if (req.body.response_format !== 'mp3') return res.status(400).json({ error: { message: 'pcm not supported' } });
   if (/^tr-TR/.test(req.body.voice || '')) return res.status(400).json({ error: { message: 'voice must be an ElevenLabs voice name or voice ID.' } });
   if (req.body.speed) return res.status(400).json({ error: { message: 'speed is not supported by eleven_v4_turbo; omit it or use a model with speed control.' } });
+  if (String(req.body.input).includes('STORYLINE')) return res.set('X-Generation-Id', 'gen-tts-s').type('audio/mpeg').send(storyMp3);
   res.set('X-Generation-Id', 'gen-tts-1').type('audio/mpeg').send(Buffer.from('ID3FAKEMP3'.repeat(200)));
 });
 // Speech-to-text: fake words every 0.5 s, enough to cover any audio up to the decoded byte length.

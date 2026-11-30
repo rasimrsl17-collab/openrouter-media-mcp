@@ -108,6 +108,7 @@ const LIMITS = {
   import: () => config.limitImportsPerDay,
   anim: () => config.limitAnimationsPerDay,
   stock: () => config.limitStockPerDay,
+  story: () => config.limitStoriesPerDay,
 };
 
 /** The single saved file whose name starts with prefix (and has ext, if given); null otherwise. */
