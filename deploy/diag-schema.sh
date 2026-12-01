@@ -3,7 +3,7 @@
 # and validates the arguments the agent sent with the same validator LangChain uses.
 set -u
 API="${API_CONTAINER:-LibreChat-API}"
-ENVF="${ENVF:-/root/LibreChat/remotion-mcp.env}"
+ENVF="${ENVF:-$(cd "$(dirname "$0")/.." && pwd)/remotion-mcp.env}"
 SECRET="$(grep -m1 '^MCP_SHARED_SECRET=' "$ENVF" | cut -d= -f2-)"
 docker exec -i -w /app -e S="$SECRET" "$API" node - <<'JS'
 const body = JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} });
