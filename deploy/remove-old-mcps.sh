@@ -39,6 +39,8 @@ for name in ("openrouter-media", "studio"):
     e = s + 1
     while e < len(lines) and (lines[e].startswith("    ") or not lines[e].strip()):
         e += 1
+    if name == "studio" and not any("studio-mcp:3600" in l for l in lines[s:e]):
+        print("saxlanıldı: mcpServers.studio (yeni studio MCP-dir)"); continue
     del lines[s:e]
     print(f"silindi: mcpServers.{name}")
 n = len(lines)

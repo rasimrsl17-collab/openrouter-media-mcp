@@ -542,7 +542,7 @@ const tools = {
 // ---------------------------------------------------------------- MCP
 
 function buildServer(uid) {
-  const server = new Server({ name: 'remotion', version: '1.0.0' }, { capabilities: { tools: {} }, instructions: GUIDE });
+  const server = new Server({ name: 'studio', version: '1.0.0' }, { capabilities: { tools: {} }, instructions: GUIDE });
   server.setRequestHandler(ListToolsRequestSchema, async () => ({
     tools: Object.entries(tools).map(([name, t]) => ({
       name,
@@ -636,4 +636,4 @@ const notAllowed = (_req, res) => res.status(405).set('Allow', 'POST').send('Met
 app.get('/mcp', notAllowed);
 app.delete('/mcp', notAllowed);
 
-app.listen(PORT, () => console.log(`remotion MCP listening on :${PORT}`));
+app.listen(PORT, () => console.log(`studio MCP (Remotion) listening on :${PORT}`));

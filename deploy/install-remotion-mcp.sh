@@ -170,7 +170,7 @@ if not idx:
     lines += ["", "mcpServers:"]
     idx = [len(lines) - 1]
 lines[idx[0] + 1: idx[0] + 1] = [
-    "  remotion:",
+    "  studio:",
     "    type: streamable-http",
     "    url: http://remotion-mcp:3700/mcp",
     "    headers:",
@@ -199,7 +199,7 @@ else:
 text = "\n".join(lines)
 with open(path, "r+", encoding="utf-8") as f:
     f.seek(0); f.write(text); f.truncate()
-print("mcpServers.remotion əlavə edildi")
+print("mcpServers.studio əlavə edildi")
 PY
 python3 -c "import yaml" 2>/dev/null && { python3 -c "import yaml,sys; yaml.safe_load(open(sys.argv[1]))" "$YAML" || { restore; exit 1; }; }
 green "OK"
@@ -264,14 +264,14 @@ docker restart "$API_CONTAINER" >/dev/null
 L=""
 for i in $(seq 1 40); do
   L="$(docker logs --since 3m "$API_CONTAINER" 2>&1 || true)"
-  if printf '%s' "$L" | grep -qi 'remotion'; then break; fi
+  if printf '%s' "$L" | grep -qi 'studio'; then break; fi
   sleep 2
 done
-printf '%s\n' "$L" | grep -i 'remotion' | tail -5 || true
+printf '%s\n' "$L" | grep -i 'studio' | tail -5 || true
 CODE="$(curl -s -o /dev/null -w '%{http_code}' -m 15 "$PUBLIC/files/000000000000000000000000/x" || true)"
 if [ "$CODE" = "404" ]; then green "Public linklər işləyir ($PUBLIC/files/)"; else red "Public link yoxlaması: HTTP $CODE"; fi
 
 echo
-green "Hazırdır: LibreChat → Agent → MCP Servers → remotion"
+green "Hazırdır: LibreChat → Agent → MCP Servers → studio"
 echo "Köhnə məlumat həcmləri (media/studio faylları) silinməyib. Silmək üçün: docker volume ls"
 echo "Geri qaytarmaq: cat $YAML.bak-remotion-$TS > $YAML && cat $NGINX_CONF.bak-remotion-$TS > $NGINX_CONF && docker exec $NGINX_CONTAINER nginx -s reload && docker restart $API_CONTAINER"

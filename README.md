@@ -1,4 +1,4 @@
-# remotion MCP
+# studio MCP (Remotion)
 
 An MCP server for LibreChat agents. The agent writes Remotion (React) code for every video; the server checks
 it (TypeScript + loading the compositions in the browser), renders stills to look at, and renders the mp4.
