@@ -40,7 +40,7 @@ path = sys.argv[1]
 text = open(path, encoding="utf-8").read()
 for prefix in ("/mcp-media/", "/studio/"):
     while True:
-        m = re.search(r"^[ \t]*(#[^\n]*(?:MCP|mcp|media|studio)[^\n]*\n[ \t]*)?location\s+" + re.escape(prefix) + r"[^\n{]*\{", text, re.M)
+        m = re.search(r"^[ \t]*(#[^\n]*(?:MCP|mcp|media|studio)[^\n]*\n[ \t]*)?location\s+(?:[=~^*]+\s*)?" + re.escape(prefix) + r"[^\n{]*\{", text, re.M)
         if not m:
             break
         i, depth = text.index("{", m.start()), 0

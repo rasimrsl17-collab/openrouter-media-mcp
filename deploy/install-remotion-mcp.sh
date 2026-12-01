@@ -174,7 +174,7 @@ text = open(path, encoding="utf-8").read()
 def remove_location(prefix):
     global text
     while True:
-        m = re.search(r"^[ \t]*(#[^\n]*\n[ \t]*)?location\s+" + re.escape(prefix) + r"[^\n{]*\{", text, re.M)
+        m = re.search(r"^[ \t]*(#[^\n]*\n[ \t]*)?location\s+(?:[=~^*]+\s*)?" + re.escape(prefix) + r"[^\n{]*\{", text, re.M)
         if not m:
             return
         o = text.index("{", m.start())
