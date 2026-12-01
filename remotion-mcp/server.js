@@ -33,6 +33,7 @@ const RENDERS_PER_DAY = Number(env('RENDERS_PER_DAY', '20'));
 const WAIT_MAX = 240;
 const GUIDE = fs.readFileSync(path.join(HERE, 'guide.md'), 'utf8');
 const RETENTION_DAYS = Number(env('RETENTION_DAYS', '14'));
+const MAX_PROJECTS = Number(env('MAX_PROJECTS_PER_USER', '30'));
 // the render worker gets no secrets (it bundles and runs agent-written code)
 const WORKER_ENV = Object.fromEntries(
   Object.entries(process.env).filter(([k]) => !/KEY|SECRET|TOKEN|PASSWORD|LITELLM|OPENROUTER/i.test(k)),
@@ -82,7 +83,9 @@ function projectDir(uid, id) {
 
 class UserError extends Error {}
 
-const ALLOWED_FILE = /^src\/[A-Za-z0-9_\-/]+\.(tsx|ts|json|css)$/;
+const ALLOWED_FILE = /^src\/[A-Za-z0-9_\-/.]+\.(tsx|ts|json|css)$/;
+// package.json / tsconfig.json under src would change how Remotion bundles the project
+const allowedFile = (rel) => ALLOWED_FILE.test(rel) && !rel.includes('..') && !/^(package|tsconfig)\.json$/.test(path.basename(rel));
 
 function writeSkeleton(dir, { width, height, fps, seconds }) {
   fs.mkdirSync(path.join(dir, 'src'), { recursive: true });
@@ -142,7 +145,8 @@ function listFiles(dir, rel = '') {
 // ---------------------------------------------------------------- daily render count
 
 const COUNTS = path.join(DATA_DIR, 'counts.json');
-function takeRender(uid) {
+/** delta 0: may this user render today? 1: count one, -1: give one back. */
+function takeRender(uid, delta) {
   const day = new Date().toISOString().slice(0, 10);
   let c = {};
   try {
@@ -150,9 +154,10 @@ function takeRender(uid) {
   } catch {}
   if (c.day !== day) c = { day, users: {} };
   const n = c.users[uid] || 0;
-  if (n >= RENDERS_PER_DAY) return false;
-  c.users[uid] = n + 1;
-  fs.writeFileSync(COUNTS, JSON.stringify(c));
+  if (delta === 0) return n < RENDERS_PER_DAY;
+  c.users[uid] = Math.max(0, n + delta);
+  fs.writeFileSync(COUNTS + '.tmp', JSON.stringify(c));
+  fs.renameSync(COUNTS + '.tmp', COUNTS);
   return true;
 }
 
@@ -162,7 +167,15 @@ const jobs = new Map(); // id -> job
 let running = 0;
 const queue = [];
 
+/** Free memory in MB: the container limit (cgroup) if there is one, else the machine's. */
 function freeMb() {
+  try {
+    const max = fs.readFileSync('/sys/fs/cgroup/memory.max', 'utf8').trim();
+    if (max !== 'max') {
+      const cur = Number(fs.readFileSync('/sys/fs/cgroup/memory.current', 'utf8'));
+      return (Number(max) - cur) / 1048576;
+    }
+  } catch {}
   try {
     const m = /MemAvailable:\s+(\d+)/.exec(fs.readFileSync('/proc/meminfo', 'utf8'));
     if (m) return Number(m[1]) / 1024;
@@ -185,6 +198,16 @@ function pump() {
 setInterval(pump, 3000).unref();
 
 function run(job) {
+  return runInner(job).catch((err) => {
+    console.error('[job]', job.id, err);
+    job.result = { ok: false, error: `could not start: ${err.message}` };
+    if (job.state !== 'cancelled') job.state = 'failed';
+    job.finished = Date.now();
+    if (job.onFail) job.onFail();
+  });
+}
+
+function runInner(job) {
   return new Promise((resolve) => {
     job.state = 'running';
     job.started = Date.now();
@@ -199,6 +222,9 @@ function run(job) {
       env: WORKER_ENV,
     });
     job.child = child;
+    child.on('error', (err) => {
+      job.spawnError = err.message;
+    });
     job.progressFile = progress;
     let stderr = '';
     child.stderr.on('data', (d) => (stderr = (stderr + d).slice(-3000)));
@@ -220,6 +246,7 @@ function run(job) {
       if (job.state === 'cancelled') r = { ok: false, error: 'cancelled' };
       job.result = job.finish ? job.finish(r) : r;
       if (job.state !== 'cancelled') job.state = job.result.ok ? 'done' : 'failed';
+      if (!job.result.ok && job.onFail) job.onFail();
       job.finished = Date.now();
       delete job.child;
       resolve();
@@ -293,7 +320,7 @@ function cleanup() {
       for (const name of fs.readdirSync(d)) {
         const p = path.join(d, name);
         try {
-          if (fs.statSync(p).mtimeMs < cutoff && ![...jobs.values()].some((j) => j.state === 'running' && j.dir === p)) {
+          if (fs.statSync(p).mtimeMs < cutoff && ![...jobs.values()].some((j) => (j.state === 'running' || j.state === 'queued') && j.dir === p)) {
             fs.rmSync(p, { recursive: true, force: true });
             removed++;
           }
@@ -335,6 +362,16 @@ const tools = {
       const slug = String(a.name || 'video').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 24) || 'video';
       const id = `${slug}-${crypto.randomBytes(3).toString('hex')}`;
       const dir = path.join(userDir(uid), 'projects', id);
+      // keep at most MAX_PROJECTS per user: the oldest idle ones go
+      const root = path.join(userDir(uid), 'projects');
+      if (fs.existsSync(root)) {
+        const all = fs.readdirSync(root).map((n) => ({ p: path.join(root, n), t: fs.statSync(path.join(root, n)).mtimeMs })).sort((x, y) => x.t - y.t);
+        const busy = new Set([...jobs.values()].filter((j) => j.state === 'running' || j.state === 'queued').map((j) => j.dir));
+        while (all.length >= MAX_PROJECTS) {
+          const old = all.shift();
+          if (!busy.has(old.p)) fs.rmSync(old.p, { recursive: true, force: true });
+        }
+      }
       writeSkeleton(dir, { width: a.width, height: a.height, fps: a.fps, seconds: a.duration_seconds });
       return {
         project_id: id,
@@ -355,7 +392,7 @@ const tools = {
       const written = [];
       for (const f of a.files) {
         const rel = f.path.replace(/^\.?\/+/, '');
-        if (!ALLOWED_FILE.test(rel) || rel.includes('..')) throw new UserError(`Not allowed: ${f.path}. Only src/**/*.tsx|ts|json|css.`);
+        if (!allowedFile(rel)) throw new UserError(`Not allowed: ${f.path}. Only src/**/*.tsx|ts|json|css.`);
         if (rel === 'src/index.ts' && !/registerRoot/.test(f.content)) throw new UserError('src/index.ts must call registerRoot.');
         const abs = path.join(dir, rel);
         fs.mkdirSync(path.dirname(abs), { recursive: true });
@@ -373,7 +410,7 @@ const tools = {
       const dir = projectDir(uid, a.project_id);
       const rel = a.path.replace(/^\.?\/+/, '');
       const abs = path.join(dir, rel);
-      if (!abs.startsWith(dir + path.sep) || !ALLOWED_FILE.test(rel) || !fs.existsSync(abs)) throw new UserError(`No file ${a.path}`);
+      if (!abs.startsWith(dir + path.sep) || !allowedFile(rel) || !fs.existsSync(abs)) throw new UserError(`No file ${a.path}`);
       return fs.readFileSync(abs, 'utf8');
     },
   },
@@ -414,7 +451,7 @@ const tools = {
     description: 'Render one frame as a picture to check the layout. Returns the picture.',
     schema: z.object({
       project_id: z.string(),
-      composition: z.string().default('Main'),
+      composition: z.string().regex(/^[A-Za-z0-9-]{1,64}$/, 'letters, digits and - only').default('Main'),
       frame: z.number().int().min(0).default(0),
       wait_seconds: z.number().int().min(0).max(WAIT_MAX).default(180),
     }),
@@ -432,16 +469,18 @@ const tools = {
     description: 'Render the composition to an mp4 (H.264). Returns the video link, or job_id: then call job_status until done.',
     schema: z.object({
       project_id: z.string(),
-      composition: z.string().default('Main'),
+      composition: z.string().regex(/^[A-Za-z0-9-]{1,64}$/, 'letters, digits and - only').default('Main'),
       wait_seconds: z.number().int().min(0).max(WAIT_MAX).default(240),
     }),
     run: async (a, uid, signal) => {
       const dir = projectDir(uid, a.project_id);
-      if (!takeRender(uid)) throw new UserError(`Daily render limit reached (${RENDERS_PER_DAY}).`);
+      if (!takeRender(uid, 0)) throw new UserError(`Daily render limit reached (${RENDERS_PER_DAY}).`);
       const out = path.join(dir, 'out', `${a.composition}-${Date.now()}.mp4`);
       const job = startJob(uid, dir, { mode: 'render', project: dir, composition: a.composition, out }, (r) =>
         r.ok ? { ok: true, video: fileUrl(uid, out), seconds: r.seconds, size: `${r.width}x${r.height}` } : r,
       );
+      takeRender(uid, 1);
+      job.onFail = () => takeRender(uid, -1); // failed renders do not count
       return waitFor(job, a.wait_seconds, signal);
     },
   },
@@ -462,6 +501,7 @@ const tools = {
     run: async (a, uid) => {
       const job = jobs.get(a.job_id.trim());
       if (!job || job.uid !== uid) throw new UserError('No such job.');
+      if (job.media) throw new UserError('An AI video cannot be stopped once it is sent (it is already paid). Wait for it with job_status.');
       if (job.state === 'queued' || job.state === 'running') {
         job.state = 'cancelled';
         if (job.child) {

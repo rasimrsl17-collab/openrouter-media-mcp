@@ -32,7 +32,10 @@ export function initBudget(dataDir) {
     for (const uid of Object.keys(led.pending)) flush(uid);
   }, 60_000).unref();
 }
-const save = () => fs.writeFileSync(LEDGER, JSON.stringify(led));
+const save = () => {
+  fs.writeFileSync(LEDGER + '.tmp', JSON.stringify(led));
+  fs.renameSync(LEDGER + '.tmp', LEDGER); // never a half-written ledger
+};
 const r6 = (x) => Math.round(x * 1e6) / 1e6;
 const today = () => new Date().toISOString().slice(0, 10);
 
@@ -68,32 +71,42 @@ export async function available(uid) {
   if (!c.found) throw new CreditError('No credit on this account yet. Buy a credit pack to use media tools.');
   if (c.blocked) throw new CreditError('This account is blocked.');
   if (c.freePlan) throw new CreditError('Media tools need a paid credit pack (the free plan covers chat only).');
-  if (c.maxBudget === null) return Infinity;
+  if (c.maxBudget === null) throw new CreditError('This account has no credit limit set. Buy a credit pack to use media tools.');
   return r6(c.maxBudget - c.spend - (led.pending[uid] || 0) - (holds.get(uid) || 0));
 }
 
-/** Reserve an estimated cost for a paid call. Returns release(). */
+/** Reserve an estimated cost for a paid call. Returns release(). The hold is taken before the balance is
+ * read, so parallel calls of one user cannot all pass the same check. */
 export async function hold(uid, usd, { direct = false } = {}) {
   if (direct && DIRECT_PER_DAY > 0 && (led.days[today()] || 0) + usd > DIRECT_PER_DAY) {
     throw new CreditError('The media service reached its daily safety limit. Try again tomorrow.');
   }
-  const left = await available(uid);
-  if (left < usd) {
-    throw new CreditError(`Not enough credit: about $${usd.toFixed(2)} needed, $${Math.max(0, left).toFixed(2)} left.`);
-  }
   holds.set(uid, r6((holds.get(uid) || 0) + usd));
   let done = false;
-  return () => {
+  const release = () => {
     if (done) return;
     done = true;
     holds.set(uid, Math.max(0, r6((holds.get(uid) || 0) - usd)));
   };
+  let left;
+  try {
+    left = await available(uid); // already includes this hold
+  } catch (err) {
+    release();
+    throw err;
+  }
+  if (left < 0) {
+    release();
+    throw new CreditError(`Not enough credit: about $${usd.toFixed(2)} needed, $${Math.max(0, left + usd).toFixed(2)} left.`);
+  }
+  return release;
 }
 
-/** Charge USD to the user's LiteLLM balance (kept in the ledger until LiteLLM confirms it). */
+/** Charge (or with a negative amount, give back) USD on the user's LiteLLM balance.
+ * Kept in the ledger until LiteLLM confirms it. */
 export function charge(uid, usd, { direct = false } = {}) {
-  if (!(usd > 0)) return;
-  if (direct) {
+  if (!usd || Math.abs(usd) < 0.000001) return;
+  if (direct && usd > 0) {
     const d = today();
     led.days = { [d]: r6((led.days[d] || 0) + usd) };
   }
@@ -104,26 +117,45 @@ export function charge(uid, usd, { direct = false } = {}) {
 }
 
 const queues = new Map();
+const lastTarget = new Map(); // uid -> { from, to, amount } of an update whose answer we did not get
 function flush(uid) {
   const next = (queues.get(uid) || Promise.resolve()).then(async () => {
-    const amount = led.pending[uid] || 0;
-    if (amount < 0.000001 || !enabled) return;
+    let amount = led.pending[uid] || 0;
+    if (Math.abs(amount) < 0.000001 || !enabled) return;
     const c = await customer(uid);
     if (!c.found || c.maxBudget === null) return;
-    const newMax = r6(Math.max(0, c.maxBudget - amount));
+    // an earlier update may have been applied although its answer was lost: do not apply it twice
+    const lt = lastTarget.get(uid);
+    if (lt && Math.abs(c.maxBudget - lt.to) < 0.000001 && Math.abs(lt.to - lt.from) > 0.000001) {
+      led.pending[uid] = r6(amount - lt.amount);
+      lastTarget.delete(uid);
+      save();
+      amount = led.pending[uid] || 0;
+      if (Math.abs(amount) < 0.000001) return;
+    }
+    let newMax = r6(c.maxBudget - amount);
+    if (newMax < 0) {
+      console.error(`[credit] ${uid}: balance would go below 0 by $${(-newMax).toFixed(4)}; set to 0`);
+      newMax = 0;
+    }
+    lastTarget.set(uid, { from: c.maxBudget, to: newMax, amount });
     const res = await fetch(`${URL_}/customer/update`, {
       method: 'POST',
       headers: { Authorization: `Bearer ${ADMIN_KEY}`, 'Content-Type': 'application/json' },
       body: JSON.stringify({ user_id: uid, max_budget: newMax }),
-      signal: AbortSignal.timeout(10_000),
+      signal: AbortSignal.timeout(15_000),
     });
-    if (!res.ok) throw new Error(`LiteLLM /customer/update HTTP ${res.status}`);
+    if (!res.ok) {
+      lastTarget.delete(uid);
+      throw new Error(`LiteLLM /customer/update HTTP ${res.status}`);
+    }
+    lastTarget.delete(uid);
     led.pending[uid] = r6((led.pending[uid] || 0) - amount);
-    if (led.pending[uid] < 0.000001) delete led.pending[uid];
+    if (Math.abs(led.pending[uid]) < 0.000001) delete led.pending[uid];
     save();
-    console.log(`[credit] ${uid}: $${amount.toFixed(4)} charged (max_budget ${c.maxBudget} -> ${newMax})`);
+    console.log(`[credit] ${uid}: $${amount.toFixed(4)} ${amount > 0 ? 'charged' : 'given back'} (max_budget ${c.maxBudget} -> ${newMax})`);
   });
-  const safe = next.catch((err) => console.error('[credit] charge will be retried:', uid, err.message));
+  const safe = next.catch((err) => console.error('[credit] will retry:', uid, err.message));
   queues.set(uid, safe);
   safe.finally(() => queues.get(uid) === safe && queues.delete(uid));
   return safe;

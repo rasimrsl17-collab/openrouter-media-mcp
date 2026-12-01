@@ -68,7 +68,7 @@ ll.post('/v1/images/generations', mediaKey, (req, res) => {
   seen.push({ api: 'litellm', path: '/v1/images/generations', body: req.body });
   const err = spend(req.body.user, 0.007);
   if (err) return res.status(400).json({ error: { message: err } });
-  res.json({ data: [{ b64_json: IMG }], usage: { cost: 0.007 } });
+  res.set('x-litellm-response-cost', '0.007').json({ data: [{ b64_json: IMG }], usage: { cost: 0.007 } });
 });
 ll.post('/v1/chat/completions', mediaKey, (req, res) => {
   seen.push({ api: 'litellm', path: '/v1/chat/completions', body: req.body });

@@ -17,8 +17,12 @@ const { getCompositions, renderStill, renderMedia, selectComposition } = require
 const browserExecutable = process.env.REMOTION_BROWSER_EXECUTABLE || null;
 const chromiumOptions = { gl: 'swangle' };
 const logs = [];
+const bundleDir = path.join(job.project, '.bundle');
 const done = (r) => {
   fs.writeFileSync(job.result, JSON.stringify(r));
+  try {
+    fs.rmSync(bundleDir, { recursive: true, force: true }); // ~20 MB per job otherwise
+  } catch {}
   process.exit(0);
 };
 
@@ -73,6 +77,8 @@ try {
   };
   const serveUrl = await bundle({
     entryPoint: entry,
+    outDir: bundleDir,
+    enableCaching: false, // a webpack cache is ~100 MB per project
     onProgress: () => {},
     webpackOverride: (c) => ({ ...c, plugins: [...(c.plugins || []), jail] }),
   }).catch((err) => done({ ok: false, stage: 'bundle', error: short(err) }));

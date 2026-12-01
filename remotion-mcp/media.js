@@ -112,9 +112,11 @@ export async function generateImage(uid, dir, { prompt, aspect_ratio, model, ref
     else if (item?.url) bytes = Buffer.from(await (await fetch(item.url, { signal: AbortSignal.timeout(60_000) })).arrayBuffer());
     else throw new MediaError(`Picture failed (${m}): no image in the answer`);
     const cost = typeof j?.usage?.cost === 'number' ? j.usage.cost : EST.image;
-    if (viaLite) charge(uid, cost * (MARKUP - 1)); // LiteLLM already charged the cost itself
-    else charge(uid, cost * MARKUP, { direct: true });
-    logUsage({ uid, kind: 'image', model: m, via: viaLite ? 'litellm' : 'openrouter', cost, charged: cost * MARKUP });
+    // LiteLLM reports what it charged in x-litellm-response-cost; if it charged nothing, we charge it all
+    const liteCharged = viaLite ? Number(res.headers.get('x-litellm-response-cost')) || 0 : 0;
+    if (viaLite && liteCharged > 0) charge(uid, liteCharged * MARKUP - liteCharged);
+    else charge(uid, cost * MARKUP, { direct: !viaLite });
+    logUsage({ uid, kind: 'image', model: m, via: viaLite ? 'litellm' : 'openrouter', cost, litellm_charged: liteCharged, charged: cost * MARKUP });
     return { file: save(dir, bytes, sniff(bytes), 'img'), model: m, cost_usd: +(cost * MARKUP).toFixed(4) };
   } finally {
     release();
@@ -231,7 +233,7 @@ async function toPngDataUrl(file, ffmpeg) {
   let p = file;
   if (!/\.(png|jpe?g)$/i.test(file)) {
     p = file.replace(/\.[a-z0-9]+$/i, '') + '-frame.png';
-    await promisify(execFile)(ffmpeg.bin, [...ffmpeg.args, '-y', '-loglevel', 'error', '-i', file, p], { cwd: ffmpeg.cwd, timeout: 60_000 });
+    await promisify(execFile)(ffmpeg.bin, [...ffmpeg.args, '-y', '-loglevel', 'error', '-i', file, '-frames:v', '1', p], { cwd: ffmpeg.cwd, timeout: 60_000 });
   }
   const type = /\.jpe?g$/i.test(p) ? 'image/jpeg' : 'image/png';
   return `data:${type};base64,${fs.readFileSync(p).toString('base64')}`;
@@ -266,10 +268,13 @@ export function videoTask(uid, dir, args, { localFile, ffmpeg }) {
       if (!res.ok) throw new MediaError(`Video failed (${m}): ${await errorText(res)}`);
       const id = (await res.json())?.id;
       if (!id) throw new MediaError(`Video failed (${m}): no job id`);
+      // the generation is now paid on OpenRouter: charge the estimate now, correct it to the real cost later
+      charge(uid, est, { direct: true });
+      release(); // the charge replaces the hold
+      job.charged = est;
       const end = Date.now() + Number(env('VIDEO_MAX_WAIT_SECONDS', '900')) * 1000;
       let st = {};
       while (Date.now() < end) {
-        if (job.state === 'cancelled') throw new MediaError('cancelled');
         await new Promise((r) => setTimeout(r, 5000));
         res = await or(`/videos/${encodeURIComponent(id)}`, { ms: 30_000 }).catch(() => null);
         if (!res?.ok) continue;
@@ -277,12 +282,18 @@ export function videoTask(uid, dir, args, { localFile, ffmpeg }) {
         job.stage = `generating (${st.status || '...'})`;
         if (['completed', 'failed', 'cancelled', 'error'].includes(st.status)) break;
       }
-      if (st.status !== 'completed') throw new MediaError(`Video failed (${m}): ${st.status || 'timed out'} ${st.error?.message || st.error || ''}`.trim());
+      if (st.status !== 'completed') {
+        if (['failed', 'cancelled', 'error'].includes(st.status)) {
+          charge(uid, -est); // OpenRouter does not bill failed generations: give the estimate back
+          logUsage({ uid, kind: 'video', model: m, via: 'openrouter', status: st.status, charged: 0 });
+        } else logUsage({ uid, kind: 'video', model: m, via: 'openrouter', status: 'timed out', charged: est });
+        throw new MediaError(`Video failed (${m}): ${st.status || 'timed out'} ${st.error?.message || st.error || ''}`.trim());
+      }
       res = await or(`/videos/${encodeURIComponent(id)}/content?index=0`, { ms: 300_000 });
       if (!res.ok) throw new MediaError(`Video download failed: ${await errorText(res)}`);
       const bytes = Buffer.from(await res.arrayBuffer());
       const cost = typeof st?.usage?.cost === 'number' ? st.usage.cost : EST.videoPerSecond * duration;
-      charge(uid, cost * MARKUP, { direct: true });
+      charge(uid, cost * MARKUP - est, { direct: true }); // correct the estimate to the real cost
       logUsage({ uid, kind: 'video', model: m, via: 'openrouter', seconds: duration, cost, charged: cost * MARKUP, reported: typeof st?.usage?.cost === 'number' });
       return { ok: true, file: save(dir, bytes, 'video/mp4', 'clip'), model: m, seconds: duration, cost_usd: +(cost * MARKUP).toFixed(4) };
     } finally {

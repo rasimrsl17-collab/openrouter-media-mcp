@@ -51,21 +51,26 @@ OR_KEY="$(pick OPENROUTER_API_KEY)"
 LITELLM_URL="$(pick LITELLM_URL)"
 ADMIN_KEY="$(pick LITELLM_ADMIN_KEY LITELLM_CUSTOMER_KEY)"
 MEDIA_KEY="$(cur_val LITELLM_MEDIA_KEY)"
-[ -n "$OR_KEY" ] || { read -s -p "OpenRouter açarı: " OR_KEY; echo; }
+[ -n "$OR_KEY" ] || { read -rs -p "OpenRouter açarı: " OR_KEY; echo; }
 [ -n "$LITELLM_URL" ] || read -r -p "LiteLLM ünvanı (məs. http://10.116.0.7:4000): " LITELLM_URL
-[ -n "$MEDIA_KEY" ] || { read -s -p "LiteLLM media açarı (litellm-add-media.sh verdi): " MEDIA_KEY; echo; }
+[ -n "$MEDIA_KEY" ] || { read -rs -p "LiteLLM media açarı (litellm-add-media.sh verdi): " MEDIA_KEY; echo; }
 LITELLM_URL="${LITELLM_URL%/}"
 
 step "1/5 LiteLLM yoxlanılır"
 code() { curl -s -o /dev/null -w '%{http_code}' -m 10 "$@" || true; }
 [ "$(code "$LITELLM_URL/health/liveliness")" = 200 ] || { red "LiteLLM-ə qoşulmaq olmur: $LITELLM_URL"; exit 1; }
 C="$(code -H "Authorization: Bearer $MEDIA_KEY" "$LITELLM_URL/v1/models")"
-[ "$C" = 200 ] || { red "LiteLLM media açarı işləmir (HTTP $C)"; exit 1; }
+if [ "$C" != 200 ]; then
+  echo "Saxlanmış LiteLLM media açarı işləmir (HTTP $C) — litellm-add-media.sh yeni açar verib."
+  read -rs -p "Yeni LiteLLM media açarı: " MEDIA_KEY; echo
+  C="$(code -H "Authorization: Bearer $MEDIA_KEY" "$LITELLM_URL/v1/models")"
+  [ "$C" = 200 ] || { red "LiteLLM media açarı işləmir (HTTP $C)"; exit 1; }
+fi
 # a customer update for a user that does not exist: 400/404 = key may update customers, 401/403 = it may not
 C="$(code -X POST -H "Authorization: Bearer $ADMIN_KEY" -H 'Content-Type: application/json' -d '{"user_id":"__permission_check__","max_budget":1}' "$LITELLM_URL/customer/update")"
 if [ "$C" = 401 ] || [ "$C" = 403 ] || [ -z "$ADMIN_KEY" ]; then
   echo "Balansdan xərc çıxmaq üçün LiteLLM master key lazımdır (indiki açar: HTTP $C)."
-  read -s -p "LiteLLM master key: " ADMIN_KEY; echo
+  read -rs -p "LiteLLM master key: " ADMIN_KEY; echo
   C="$(code -X POST -H "Authorization: Bearer $ADMIN_KEY" -H 'Content-Type: application/json' -d '{"user_id":"__permission_check__","max_budget":1}' "$LITELLM_URL/customer/update")"
   { [ "$C" = 401 ] || [ "$C" = 403 ]; } && { red "Bu açar da balans dəyişə bilmir (HTTP $C)"; exit 1; }
 fi
@@ -232,9 +237,22 @@ def remove_location(prefix):
 
 for p in ("/mcp-media/", "/studio/", "/remotion/files/"):
     remove_location(p)
-m = re.search(r"^([ \t]*)location /oauth/ \{", text, re.M) or re.search(r"^([ \t]*)location / \{", text, re.M)
+def blocks():
+    for sm in re.finditer(r"^[ \t]*server\s*\{", text, re.M):
+        o = text.index("{", sm.start()); depth, i = 0, o
+        while i < len(text):
+            depth += {"{": 1, "}": -1}.get(text[i], 0)
+            if depth == 0: break
+            i += 1
+        yield o, i
+m = None
+for o, e in blocks():
+    body = text[o:e]
+    if re.search(r"listen\s+[^;]*443", body):
+        m = re.compile(r"^([ \t]*)location /oauth/ \{", re.M).search(text, o, e) or re.compile(r"^([ \t]*)location / \{", re.M).search(text, o, e)
+        if m: break
 if not m:
-    sys.exit("XƏTA: nginx konfiqində 'location /' tapılmadı")
+    sys.exit("XƏTA: nginx-də 443 portunu dinləyən server bloku və onun 'location /' bloku tapılmadı")
 ind = m.group(1)
 block = "\n".join(ind + l if l else l for l in [
     "# remotion MCP: rendered videos",
@@ -269,7 +287,7 @@ for i in $(seq 1 40); do
 done
 printf '%s\n' "$L" | grep -i 'studio' | tail -5 || true
 CODE="$(curl -s -o /dev/null -w '%{http_code}' -m 15 "$PUBLIC/files/000000000000000000000000/x" || true)"
-if [ "$CODE" = "404" ]; then green "Public linklər işləyir ($PUBLIC/files/)"; else red "Public link yoxlaması: HTTP $CODE"; fi
+if [ "$CODE" = "404" ]; then green "Public linklər işləyir ($PUBLIC/files/)"; else red "Public link yoxlaması alınmadı: HTTP $CODE (video linkləri açılmayacaq)"; exit 1; fi
 
 echo
 green "Hazırdır: LibreChat → Agent → MCP Servers → studio"

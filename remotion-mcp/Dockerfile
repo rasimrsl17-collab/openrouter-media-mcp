@@ -13,6 +13,10 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 WORKDIR /app
 COPY remotion-base/package.json remotion-base/package-lock.json remotion-base/
 RUN cd remotion-base && npm ci --no-audit --no-fund && npx remotion browser ensure
+# the renderer looks for the browser next to the nearest package.json of the working dir (each project's dir),
+# so point it at the copy downloaded here once
+ENV REMOTION_BROWSER_EXECUTABLE=/app/remotion-base/node_modules/.remotion/chrome-headless-shell/linux64/chrome-headless-shell-linux64/chrome-headless-shell
+RUN test -x "$REMOTION_BROWSER_EXECUTABLE" && "$REMOTION_BROWSER_EXECUTABLE" --version || (echo "browser missing"; exit 1)
 COPY package.json package-lock.json ./
 RUN npm ci --omit=dev --no-audit --no-fund
 COPY server.js worker.mjs budget.js media.js guide.md ./
