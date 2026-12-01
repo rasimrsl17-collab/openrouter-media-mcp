@@ -94,7 +94,8 @@ export async function generateImage(uid, dir, { prompt, aspect_ratio, model, ref
   try {
     let res;
     if (viaLite) {
-      res = await lite('/v1/images/generations', { model: m, prompt, n: 1, user: uid, ...(aspect_ratio ? { image_config: { aspect_ratio } } : {}) });
+      // no `user` here: LiteLLM refuses it for OpenRouter pictures (UnsupportedParams); this MCP charges the user
+      res = await lite('/v1/images/generations', { model: m, prompt, n: 1, ...(aspect_ratio ? { image_config: { aspect_ratio } } : {}) });
     } else {
       const input_references = [];
       for (const u of refs.slice(0, 4)) {
@@ -114,11 +115,11 @@ export async function generateImage(uid, dir, { prompt, aspect_ratio, model, ref
     else if (item?.url?.startsWith('data:')) bytes = Buffer.from(item.url.split(',')[1], 'base64');
     else if (item?.url) bytes = Buffer.from(await (await fetch(item.url, { signal: AbortSignal.timeout(60_000) })).arrayBuffer());
     else throw new MediaError(`Picture failed (${m}): no image in the answer`);
-    const cost = typeof j?.usage?.cost === 'number' ? j.usage.cost : EST.image;
-    // LiteLLM reports what it charged in x-litellm-response-cost; if it charged nothing, we charge it all
+    // LiteLLM's price (x-litellm-response-cost) when it has one, else OpenRouter's, else the estimate. Pictures go
+    // through LiteLLM without the user id, so LiteLLM does not take it from the user's balance: we always do.
     const liteCharged = viaLite ? Number(res.headers.get('x-litellm-response-cost')) || 0 : 0;
-    if (viaLite && liteCharged > 0) charge(uid, liteCharged * MARKUP - liteCharged);
-    else charge(uid, cost * MARKUP, { direct: !viaLite });
+    const cost = liteCharged > 0 ? liteCharged : typeof j?.usage?.cost === 'number' ? j.usage.cost : EST.image;
+    charge(uid, cost * MARKUP, { direct: !viaLite });
     logUsage({ uid, kind: 'image', model: m, via: viaLite ? 'litellm' : 'openrouter', cost, litellm_charged: liteCharged, charged: cost * MARKUP });
     return { file: save(dir, bytes, sniff(bytes), 'img'), model: m, cost_usd: +(cost * MARKUP).toFixed(4) };
   } finally {
