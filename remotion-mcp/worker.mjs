@@ -52,10 +52,29 @@ try {
   const entry = path.join(job.project, 'src', 'index.ts');
   if (!fs.existsSync(entry)) done({ ok: false, error: 'src/index.ts is missing (it must call registerRoot)' });
 
+  // agent code may import only its own project files and the shared packages (not other users' files)
+  const allowed = [fs.realpathSync(job.project) + path.sep, fs.realpathSync(path.join(base, 'node_modules')) + path.sep];
+  const jail = {
+    apply(compiler) {
+      compiler.hooks.normalModuleFactory.tap('ProjectJail', (nmf) => {
+        nmf.hooks.afterResolve.tap('ProjectJail', (data) => {
+          const res = String(data.createData?.resource || data.resource || '').split('?')[0];
+          if (!res || res.startsWith('data:')) return;
+          let real = res;
+          try {
+            real = fs.realpathSync(res);
+          } catch {}
+          if (!allowed.some((a) => real.startsWith(a))) {
+            throw new Error(`Import outside the project is not allowed: ${path.relative(job.project, res)}`);
+          }
+        });
+      });
+    },
+  };
   const serveUrl = await bundle({
     entryPoint: entry,
     onProgress: () => {},
-    webpackOverride: (c) => c,
+    webpackOverride: (c) => ({ ...c, plugins: [...(c.plugins || []), jail] }),
   }).catch((err) => done({ ok: false, stage: 'bundle', error: short(err) }));
 
   const comps = await getCompositions(serveUrl, {

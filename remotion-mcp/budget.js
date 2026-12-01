@@ -130,3 +130,10 @@ function flush(uid) {
 }
 
 export const pendingFor = (uid) => led.pending[uid] || 0;
+
+/** One line per paid call in DATA_DIR/usage.jsonl (for checking costs later). */
+export function logUsage(entry) {
+  try {
+    fs.appendFileSync(path.join(path.dirname(LEDGER), 'usage.jsonl'), JSON.stringify({ at: new Date().toISOString(), ...entry }) + '\n');
+  } catch {}
+}

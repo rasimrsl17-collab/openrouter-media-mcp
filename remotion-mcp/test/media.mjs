@@ -71,6 +71,14 @@ await settle();
 assert.ok(Math.abs(before - customers.get('user-1').max_budget - 0.045) < 1e-6);
 ok('picture direct to OpenRouter, 0.045 taken off the LiteLLM balance');
 
+r = J(await call(c, 'generate_image', { prompt: 'the same apple on a beach', reference_image_urls: [pic] }));
+assert.equal(r.ok, true, JSON.stringify(r));
+const rb = seen.findLast((x) => x.path === '/images').body;
+assert.equal(rb.model, 'black-forest-labs/flux-3-image-klein');
+assert.ok(rb.input_references[0].image_url.url.startsWith('data:image/png;base64'));
+await settle();
+ok('reference picture -> model that accepts references, own picture sent as data');
+
 r = J(await call(c, 'generate_speech', { text: 'Hello world, this is a test.' }));
 assert.equal(r.ok, true);
 assert.ok((await fetch(r.url)).ok);

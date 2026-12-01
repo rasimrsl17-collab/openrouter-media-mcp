@@ -163,5 +163,14 @@ assert.equal(v.state, 'failed');
 assert.match(v.result.error, /longer than the limit/);
 ok('400 s composition refused: ' + v.result.error);
 
+// agent code cannot import files outside its own project (other users' files, the ledger)
+await call(c, 'write_files', { project_id: pid, files: [{ path: 'src/Leak.ts', content: "import x from '../../../../../ledger.json';\nexport default x;\n" },
+  { path: 'src/index.ts', content: "import {registerRoot} from 'remotion';\nimport {RemotionRoot} from './Root';\nimport './Leak';\nregisterRoot(RemotionRoot);\n" }] });
+fs.writeFileSync('/tmp/rm-data/ledger.json', JSON.stringify({ pending: { secret: 1 } }));
+v = json(await call(c, 'check_project', { project_id: pid }));
+assert.equal(v.result.ok, false);
+assert.match(v.result.error, /outside the project/);
+ok('import of a file outside the project is blocked');
+
 console.log(`ALL ${n} CHECKS PASSED`);
 process.exit(0);

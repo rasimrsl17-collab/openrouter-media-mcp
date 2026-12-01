@@ -32,6 +32,12 @@ const MIN_FREE_MB = Number(env('MIN_FREE_MB', '1200'));
 const RENDERS_PER_DAY = Number(env('RENDERS_PER_DAY', '20'));
 const WAIT_MAX = 240;
 const GUIDE = fs.readFileSync(path.join(HERE, 'guide.md'), 'utf8');
+const RETENTION_DAYS = Number(env('RETENTION_DAYS', '14'));
+// the render worker gets no secrets (it bundles and runs agent-written code)
+const WORKER_ENV = Object.fromEntries(
+  Object.entries(process.env).filter(([k]) => !/KEY|SECRET|TOKEN|PASSWORD|LITELLM|OPENROUTER/i.test(k)),
+);
+WORKER_ENV.REMOTION_BASE = BASE;
 
 if (!SECRET) {
   console.error('MCP_SHARED_SECRET is required');
@@ -67,6 +73,10 @@ function projectDir(uid, id) {
   if (!/^[a-z0-9][a-z0-9-]{0,40}$/.test(id || '')) throw new UserError('Unknown project id. Use create_project first.');
   const d = path.join(userDir(uid), 'projects', id);
   if (!fs.existsSync(d)) throw new UserError(`Project ${id} does not exist. Use create_project first.`);
+  const now = new Date();
+  try {
+    fs.utimesSync(d, now, now); // in use: keep it from the retention cleanup
+  } catch {}
   return d;
 }
 
@@ -186,7 +196,7 @@ function run(job) {
       cwd: job.spec.project,
       stdio: ['ignore', 'ignore', 'pipe'],
       detached: true,
-      env: { ...process.env, REMOTION_BASE: BASE },
+      env: WORKER_ENV,
     });
     job.child = child;
     job.progressFile = progress;
@@ -268,6 +278,33 @@ async function waitFor(job, seconds, signal) {
   }
   return view(job);
 }
+
+// delete projects and media not touched for RETENTION_DAYS (keeps the disk from filling up)
+function cleanup() {
+  if (!(RETENTION_DAYS > 0)) return;
+  const cutoff = Date.now() - RETENTION_DAYS * 86400000;
+  const root = path.join(DATA_DIR, 'users');
+  if (!fs.existsSync(root)) return;
+  let removed = 0;
+  for (const u of fs.readdirSync(root)) {
+    for (const sub of ['projects', 'media']) {
+      const d = path.join(root, u, sub);
+      if (!fs.existsSync(d)) continue;
+      for (const name of fs.readdirSync(d)) {
+        const p = path.join(d, name);
+        try {
+          if (fs.statSync(p).mtimeMs < cutoff && ![...jobs.values()].some((j) => j.state === 'running' && j.dir === p)) {
+            fs.rmSync(p, { recursive: true, force: true });
+            removed++;
+          }
+        } catch {}
+      }
+    }
+  }
+  if (removed) console.log(`[cleanup] removed ${removed} old projects/files (older than ${RETENTION_DAYS} days)`);
+}
+setTimeout(cleanup, 60_000).unref();
+setInterval(cleanup, 6 * 3600_000).unref();
 
 // drop finished jobs after a day
 setInterval(() => {
@@ -445,9 +482,11 @@ const tools = {
       prompt: z.string().min(3).max(4000),
       aspect_ratio: z.enum(['9:16', '16:9', '1:1', '4:5', '3:4', '4:3']).default('9:16'),
       model: z.enum([...media.IMAGE_LITELLM, ...media.IMAGE_DIRECT]).optional().describe('Leave out for the default model'),
+      reference_image_urls: z.array(z.string().url()).max(4).optional()
+        .describe('Earlier picture links to keep the same character/product/style (uses a model that accepts references)'),
     }),
     run: async (a, uid) => {
-      const r = await media.generateImage(uid, mediaDir(uid), a);
+      const r = await media.generateImage(uid, mediaDir(uid), a, { localFile: (u) => localFile(uid, u), ffmpeg: FFMPEG });
       return { ok: true, url: fileUrl(uid, r.file), model: r.model, cost_usd: r.cost_usd };
     },
   },

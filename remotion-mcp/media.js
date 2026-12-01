@@ -6,7 +6,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { promisify } from 'node:util';
-import { CreditError, MARKUP, charge, hold } from './budget.js';
+import { CreditError, MARKUP, charge, hold, logUsage } from './budget.js';
 
 const env = (k, d) => (process.env[k] ?? '').trim() || d;
 const list = (k, d) => env(k, d).split(',').map((s) => s.trim()).filter(Boolean);
@@ -77,7 +77,13 @@ const or = (p, { method = 'GET', body, ms = 180_000 } = {}) =>
 
 // ---------------------------------------------------------------- pictures
 
-export async function generateImage(uid, dir, { prompt, aspect_ratio, model }) {
+export async function generateImage(uid, dir, { prompt, aspect_ratio, model, reference_image_urls }, { localFile, ffmpeg } = {}) {
+  const refs = reference_image_urls || [];
+  // reference pictures (same character/product in every picture) work only with the direct models
+  if (refs.length && (!model || !IMAGE_DIRECT.includes(model))) {
+    if (!IMAGE_DIRECT.length) throw new MediaError('Reference pictures are not available on this server.');
+    model = IMAGE_DIRECT[0];
+  }
   const m = model || IMAGE_LITELLM[0] || IMAGE_DIRECT[0];
   const viaLite = IMAGE_LITELLM.includes(m);
   if (!viaLite && !IMAGE_DIRECT.includes(m)) throw new MediaError(`Unknown picture model ${m}. Use one of: ${[...IMAGE_LITELLM, ...IMAGE_DIRECT].join(', ')}`);
@@ -87,7 +93,15 @@ export async function generateImage(uid, dir, { prompt, aspect_ratio, model }) {
     if (viaLite) {
       res = await lite('/v1/images/generations', { model: m, prompt, n: 1, user: uid, ...(aspect_ratio ? { image_config: { aspect_ratio } } : {}) });
     } else {
-      res = await or('/images', { method: 'POST', body: { model: m, prompt, n: 1, response_format: 'b64_json', ...(aspect_ratio ? { aspect_ratio } : {}), user: uid } });
+      const input_references = [];
+      for (const u of refs.slice(0, 4)) {
+        const own = localFile?.(u);
+        input_references.push({ type: 'image_url', image_url: { url: own ? await toPngDataUrl(own, ffmpeg) : u } });
+      }
+      res = await or('/images', {
+        method: 'POST',
+        body: { model: m, prompt, n: 1, response_format: 'b64_json', ...(aspect_ratio ? { aspect_ratio } : {}), ...(input_references.length ? { input_references } : {}), user: uid },
+      });
     }
     if (!res.ok) throw new MediaError(`Picture failed (${m}): ${await errorText(res)}`);
     const j = await res.json();
@@ -100,6 +114,7 @@ export async function generateImage(uid, dir, { prompt, aspect_ratio, model }) {
     const cost = typeof j?.usage?.cost === 'number' ? j.usage.cost : EST.image;
     if (viaLite) charge(uid, cost * (MARKUP - 1)); // LiteLLM already charged the cost itself
     else charge(uid, cost * MARKUP, { direct: true });
+    logUsage({ uid, kind: 'image', model: m, via: viaLite ? 'litellm' : 'openrouter', cost, charged: cost * MARKUP });
     return { file: save(dir, bytes, sniff(bytes), 'img'), model: m, cost_usd: +(cost * MARKUP).toFixed(4) };
   } finally {
     release();
@@ -143,6 +158,7 @@ export async function generateMusic(uid, dir, { prompt, model }) {
     const b64 = parts.join('').replace(/\s/g, '');
     if (!b64) throw new MediaError(`Music failed (${m}): no audio in the answer`);
     if (MARKUP > 1) charge(uid, (cost ?? EST.music) * (MARKUP - 1));
+    logUsage({ uid, kind: 'music', model: m, via: 'litellm', cost, charged: cost === null ? null : cost * MARKUP });
     return { file: save(dir, Buffer.from(b64, 'base64'), 'audio/mpeg', 'music'), model: m, cost_usd: cost === null ? null : +(cost * MARKUP).toFixed(4) };
   } finally {
     release();
@@ -187,6 +203,7 @@ export async function generateSpeech(uid, dir, { text, voice, model }) {
     if (!res.ok) throw new MediaError(`Speech failed (${m}): ${await errorText(res)}`);
     const bytes = Buffer.from(await res.arrayBuffer());
     charge(uid, cost * MARKUP, { direct: true });
+    logUsage({ uid, kind: 'speech', model: m, via: 'openrouter', chars: text.length, cost, charged: cost * MARKUP });
     return { file: save(dir, bytes, 'audio/mpeg', 'voice'), model: m, voice: body.voice || null, cost_usd: +(cost * MARKUP).toFixed(4) };
   } finally {
     release();
@@ -266,6 +283,7 @@ export function videoTask(uid, dir, args, { localFile, ffmpeg }) {
       const bytes = Buffer.from(await res.arrayBuffer());
       const cost = typeof st?.usage?.cost === 'number' ? st.usage.cost : EST.videoPerSecond * duration;
       charge(uid, cost * MARKUP, { direct: true });
+      logUsage({ uid, kind: 'video', model: m, via: 'openrouter', seconds: duration, cost, charged: cost * MARKUP, reported: typeof st?.usage?.cost === 'number' });
       return { ok: true, file: save(dir, bytes, 'video/mp4', 'clip'), model: m, seconds: duration, cost_usd: +(cost * MARKUP).toFixed(4) };
     } finally {
       release();
