@@ -275,7 +275,9 @@ function runInner(job) {
     const result = path.join(job.dir, `.job-${job.id}.result.json`);
     const progress = path.join(job.dir, `.job-${job.id}.progress`);
     fs.writeFileSync(spec, JSON.stringify({ ...job.spec, result, progress, maxSeconds: MAX_SECONDS, maxSide: MAX_SIDE, concurrency: CONCURRENCY }));
-    const tmp = path.join(job.spec.project, '.tmp'); // Remotion's and Chrome's temp files, removed after the job
+    // Remotion's and Chrome's temp files, removed after the job. A short path: Chrome puts unix sockets in it
+    // (max ~107 characters), so it cannot live deep inside the project dir.
+    const tmp = path.join(os.tmpdir(), `rj-${job.id}`);
     fs.mkdirSync(tmp, { recursive: true });
     if (RENDER_IDS) fs.chownSync(tmp, RENDER_IDS.uid, RENDER_IDS.gid);
     const child = spawn(process.execPath, [path.join(HERE, 'worker.mjs'), spec], {
@@ -383,8 +385,34 @@ function view(job) {
   }
   if (job.state === 'queued' || job.state === 'running') {
     v.next = `Not finished. Call job_status with job_id ${job.id} now. Do not answer the user until it is done or failed.`;
-  } else v.result = job.result;
+  } else {
+    v.result = job.result;
+    const ok = job.result?.ok;
+    const mode = job.spec.mode;
+    if (mode === 'check') {
+      v.next = ok
+        ? 'Code is clean. Next, in this same turn: render_still on 2-3 key frames, then render_video. Do not answer the user yet.'
+        : 'Fix every problem above with write_files, then call check_project again. Do not answer the user yet.';
+    } else if (mode === 'still') {
+      v.next = ok
+        ? 'Look at the frame. Fix problems with write_files + check_project, or continue with the next render_still / render_video. Do not answer the user yet.'
+        : 'Fix the error with write_files, then check_project. Do not answer the user yet.';
+    } else if (mode === 'render') {
+      v.next = ok
+        ? 'Done. Now answer the user with result.url.'
+        : 'Fix the error with write_files + check_project, then render_video again (at most 2 tries).';
+    }
+  }
   return v;
+}
+
+/** Waits until this user has no check/still/render running (one at a time per user, in order). */
+async function untilIdle(uid, signal) {
+  const end = Date.now() + WAIT_MAX * 1000;
+  while (Date.now() < end && !signal?.aborted) {
+    if (![...jobs.values()].some((j) => j.uid === uid && !j.media && (j.state === 'queued' || j.state === 'running'))) return;
+    await new Promise((r) => setTimeout(r, 1000));
+  }
 }
 
 async function waitFor(job, seconds, signal) {
@@ -557,6 +585,7 @@ const tools = {
     run: async (a, uid, signal) => {
       const dir = projectDir(uid, a.project_id);
       if (!take(uid, 'check', 0)) throw new UserError(`Daily limit of checks reached (${LIMITS.check}).`);
+      await untilIdle(uid, signal); // a job still running for this user: wait for it instead of failing
       const job = startJob(uid, dir, { mode: 'check', project: dir }, null, 300000);
       take(uid, 'check', 1);
       return waitFor(job, a.wait_seconds, signal);
@@ -575,6 +604,7 @@ const tools = {
       const dir = projectDir(uid, a.project_id);
       if (!take(uid, 'still', 0)) throw new UserError(`Daily limit of preview frames reached (${LIMITS.still}).`);
       const out = path.join(dir, 'out', `still-${a.frame}-${Date.now()}.jpg`);
+      await untilIdle(uid, signal); // a job still running for this user: wait for it instead of failing
       const job = startJob(uid, dir, { mode: 'still', project: dir, composition: a.composition, frame: a.frame, out, scale: 0.5 }, (r) =>
         r.ok ? { ok: true, frame: r.frame, url: fileUrl(uid, out), file: out } : r,
       300000);
@@ -594,6 +624,7 @@ const tools = {
       const dir = projectDir(uid, a.project_id);
       if (!takeRender(uid, 0)) throw new UserError(`Daily render limit reached (${RENDERS_PER_DAY}).`);
       const out = path.join(dir, 'out', `${a.composition}-${Date.now()}.mp4`);
+      await untilIdle(uid, signal); // a job still running for this user: wait for it instead of failing
       const job = startJob(uid, dir, { mode: 'render', project: dir, composition: a.composition, out }, (r) =>
         r.ok ? { ok: true, video: fileUrl(uid, out), seconds: r.seconds, size: `${r.width}x${r.height}` } : r,
       );

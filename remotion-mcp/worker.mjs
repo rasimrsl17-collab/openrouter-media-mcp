@@ -28,7 +28,7 @@ const done = (r) => {
   fs.writeFileSync(job.result, JSON.stringify(r));
   for (const d of [bundleDir, process.env.TMPDIR]) {
     try {
-      if (d && d.startsWith(job.project)) fs.rmSync(d, { recursive: true, force: true }); // bundle ~20 MB, temp files
+      if (d && (d.startsWith(job.project) || /\/rj-[0-9a-f]+$/.test(d))) fs.rmSync(d, { recursive: true, force: true }); // bundle ~20 MB, temp files
     } catch {}
   }
   process.exit(0);
