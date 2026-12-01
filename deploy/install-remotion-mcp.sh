@@ -36,7 +36,12 @@ for c in "$API_CONTAINER" "$NGINX_CONTAINER"; do
 done
 old_val() { [ -f "$REPO/.env" ] && grep -E "^$1=" "$REPO/.env" | tail -1 | cut -d= -f2- | tr -d '"' || true; }
 cur_val() { [ -f "$ENVF" ] && grep -E "^$1=" "$ENVF" | tail -1 | cut -d= -f2- || true; }
-pick() { local v; v="$(cur_val "$1")"; [ -n "$v" ] || v="$(old_val "${2:-$1}")"; printf '%s' "${v:-${3:-}}"; }
+# pick NAME [OLD_NAME] [DEFAULT]: this server's env, else the old media .env (OLD_NAME; '' = never from there), else default
+pick() {
+  local v; v="$(cur_val "$1")"
+  if [ -z "$v" ] && { [ "$#" -lt 2 ] || [ -n "$2" ]; }; then v="$(old_val "${2:-$1}")"; fi
+  printf '%s' "${v:-${3:-}}"
+}
 
 SECRET="$(pick MCP_SHARED_SECRET)"
 [ "${#SECRET}" -ge 32 ] || SECRET="$(head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n')"
@@ -106,7 +111,7 @@ umask 077
   echo "DIRECT_USD_PER_DAY=$(pick DIRECT_USD_PER_DAY '' 30)"
   echo "RENDER_PARALLEL=$(pick RENDER_PARALLEL '' 2)"
   echo "REMOTION_CONCURRENCY=$(pick REMOTION_CONCURRENCY '' 2)"
-  echo "MAX_VIDEO_SECONDS=$(pick MAX_VIDEO_SECONDS '' 180)"
+  echo "RENDER_MAX_SECONDS=$(pick RENDER_MAX_SECONDS '' 180)" # longest Remotion video (not the AI clip length)
   echo "RENDERS_PER_DAY=$(pick RENDERS_PER_DAY '' 20)"
 } > "$ENVF.new"
 mv "$ENVF.new" "$ENVF"

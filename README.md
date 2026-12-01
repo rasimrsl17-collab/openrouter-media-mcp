@@ -16,7 +16,7 @@ balance (the customer's max_budget is lowered).
 Tools: `generate_image`, `generate_video`, `generate_speech`, `generate_music`, `credit_status`, `remotion_guide`, `create_project`, `write_files`, `read_file`, `list_projects`, `check_project`,
 `render_still`, `render_video`, `job_status`, `cancel_job`, `get_media_info`.
 
-Limits (env): `MAX_VIDEO_SECONDS` 180, `MAX_SIDE` 1920, `RENDER_PARALLEL` 2, `REMOTION_CONCURRENCY` 2,
+Limits (env): `RENDER_MAX_SECONDS` 180, `MAX_SIDE` 1920, `RENDER_PARALLEL` 2, `REMOTION_CONCURRENCY` 2,
 `RENDERS_PER_DAY` 20, `MIN_FREE_MB` 1200, `RENDER_TIMEOUT_SECONDS` 1800.
 
 Remotion is under the Remotion License (a company license is needed above the free tier).
