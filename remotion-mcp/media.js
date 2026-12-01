@@ -1,0 +1,276 @@
+// Paid media for the agent: pictures, music (through LiteLLM), video and speech (direct to OpenRouter).
+// Every result is saved in the user's folder and returned as a link usable in Remotion code.
+
+import { execFile } from 'node:child_process';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import { promisify } from 'node:util';
+import { CreditError, MARKUP, charge, hold } from './budget.js';
+
+const env = (k, d) => (process.env[k] ?? '').trim() || d;
+const list = (k, d) => env(k, d).split(',').map((s) => s.trim()).filter(Boolean);
+
+const LITELLM = env('LITELLM_URL', '').replace(/\/+$/, '');
+const LITELLM_KEY = env('LITELLM_MEDIA_KEY', '');
+const OR_URL = env('OPENROUTER_BASE_URL', 'https://openrouter.ai/api/v1').replace(/\/+$/, '');
+const OR_KEY = env('OPENROUTER_API_KEY', '');
+
+// picture models: first list goes through LiteLLM (LiteLLM model names), second one direct to OpenRouter
+export const IMAGE_LITELLM = list('IMAGE_MODELS_LITELLM', 'recraft-v4.1-flash-v2,flux.2-klein-4b,seedream-5-0-flash');
+export const IMAGE_DIRECT = list('IMAGE_MODELS_DIRECT', 'black-forest-labs/flux-3-image-klein');
+export const MUSIC_LITELLM = list('MUSIC_MODELS_LITELLM', 'lyria-3-pro-preview,lyria-3-clip-preview');
+export const VIDEO_MODELS = list('VIDEO_MODELS', env('ALLOWED_VIDEO_MODELS', ''));
+export const TTS_MODELS = list('TTS_MODELS', env('ALLOWED_TTS_MODELS', 'elevenlabs/eleven-v4-turbo'));
+const DEFAULT_VOICE = env('DEFAULT_TTS_VOICE', '');
+const RESOLUTIONS = list('ALLOWED_VIDEO_RESOLUTIONS', '480p,720p');
+const MAX_CLIP = Number(env('MAX_CLIP_SECONDS', '10'));
+const EST = {
+  image: Number(env('ESTIMATE_IMAGE_USD', '0.08')),
+  videoPerSecond: Number(env('ESTIMATE_VIDEO_USD_PER_SECOND', '0.08')),
+  ttsPer1k: Number(env('ESTIMATE_TTS_USD_PER_1K_CHARS', '0.03')),
+  music: Number(env('ESTIMATE_MUSIC_USD', '0.08')),
+};
+
+export class MediaError extends Error {}
+
+const ext = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/webp': 'webp', 'audio/mpeg': 'mp3', 'audio/mp3': 'mp3', 'audio/wav': 'wav', 'video/mp4': 'mp4' };
+function save(dir, bytes, type, prefix) {
+  fs.mkdirSync(dir, { recursive: true });
+  const name = `${prefix}-${Date.now()}-${crypto.randomBytes(3).toString('hex')}.${ext[type] || type}`;
+  const p = path.join(dir, name);
+  fs.writeFileSync(p, bytes);
+  return p;
+}
+
+function sniff(bytes) {
+  if (bytes[0] === 0x89 && bytes[1] === 0x50) return 'image/png';
+  if (bytes[0] === 0xff && bytes[1] === 0xd8) return 'image/jpeg';
+  if (bytes.slice(0, 4).toString() === 'RIFF' && bytes.slice(8, 12).toString() === 'WEBP') return 'image/webp';
+  return 'image/png';
+}
+
+async function errorText(res) {
+  const t = await res.text();
+  try {
+    const j = JSON.parse(t);
+    return j?.error?.message || j?.message || t.slice(0, 300);
+  } catch {
+    return t.slice(0, 300);
+  }
+}
+
+const lite = (p, body, ms = 240_000) =>
+  fetch(`${LITELLM}${p}`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${LITELLM_KEY}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+    signal: AbortSignal.timeout(ms),
+  });
+const or = (p, { method = 'GET', body, ms = 180_000 } = {}) =>
+  fetch(`${OR_URL}${p}`, {
+    method,
+    headers: { Authorization: `Bearer ${OR_KEY}`, 'X-Title': 'Velorafy', ...(body ? { 'Content-Type': 'application/json' } : {}) },
+    body: body ? JSON.stringify(body) : undefined,
+    signal: AbortSignal.timeout(ms),
+  });
+
+// ---------------------------------------------------------------- pictures
+
+export async function generateImage(uid, dir, { prompt, aspect_ratio, model }) {
+  const m = model || IMAGE_LITELLM[0] || IMAGE_DIRECT[0];
+  const viaLite = IMAGE_LITELLM.includes(m);
+  if (!viaLite && !IMAGE_DIRECT.includes(m)) throw new MediaError(`Unknown picture model ${m}. Use one of: ${[...IMAGE_LITELLM, ...IMAGE_DIRECT].join(', ')}`);
+  const release = await hold(uid, EST.image * MARKUP, { direct: !viaLite });
+  try {
+    let res;
+    if (viaLite) {
+      res = await lite('/v1/images/generations', { model: m, prompt, n: 1, user: uid, ...(aspect_ratio ? { image_config: { aspect_ratio } } : {}) });
+    } else {
+      res = await or('/images', { method: 'POST', body: { model: m, prompt, n: 1, response_format: 'b64_json', ...(aspect_ratio ? { aspect_ratio } : {}), user: uid } });
+    }
+    if (!res.ok) throw new MediaError(`Picture failed (${m}): ${await errorText(res)}`);
+    const j = await res.json();
+    const item = j?.data?.[0];
+    let bytes;
+    if (item?.b64_json) bytes = Buffer.from(item.b64_json, 'base64');
+    else if (item?.url?.startsWith('data:')) bytes = Buffer.from(item.url.split(',')[1], 'base64');
+    else if (item?.url) bytes = Buffer.from(await (await fetch(item.url, { signal: AbortSignal.timeout(60_000) })).arrayBuffer());
+    else throw new MediaError(`Picture failed (${m}): no image in the answer`);
+    const cost = typeof j?.usage?.cost === 'number' ? j.usage.cost : EST.image;
+    if (viaLite) charge(uid, cost * (MARKUP - 1)); // LiteLLM already charged the cost itself
+    else charge(uid, cost * MARKUP, { direct: true });
+    return { file: save(dir, bytes, sniff(bytes), 'img'), model: m, cost_usd: +(cost * MARKUP).toFixed(4) };
+  } finally {
+    release();
+  }
+}
+
+// ---------------------------------------------------------------- music (LiteLLM, streamed audio)
+
+export async function generateMusic(uid, dir, { prompt, model }) {
+  const m = model || MUSIC_LITELLM[0];
+  if (!MUSIC_LITELLM.includes(m)) throw new MediaError(`Unknown music model ${m}. Use one of: ${MUSIC_LITELLM.join(', ')}`);
+  const release = await hold(uid, EST.music * MARKUP);
+  try {
+    const res = await lite(
+      '/v1/chat/completions',
+      { model: m, user: uid, stream: true, stream_options: { include_usage: true }, modalities: ['text', 'audio'], audio: { format: 'mp3' }, messages: [{ role: 'user', content: prompt }] },
+      300_000,
+    );
+    if (!res.ok) throw new MediaError(`Music failed (${m}): ${await errorText(res)}`);
+    let buf = '';
+    const parts = [];
+    let cost = null;
+    const dec = new TextDecoder();
+    for await (const chunk of res.body) {
+      buf += dec.decode(chunk, { stream: true });
+      let i;
+      while ((i = buf.indexOf('\n')) >= 0) {
+        const line = buf.slice(0, i).trim();
+        buf = buf.slice(i + 1);
+        if (!line.startsWith('data:')) continue;
+        const data = line.slice(5).trim();
+        if (!data || data === '[DONE]') continue;
+        try {
+          const o = JSON.parse(data);
+          const a = o?.choices?.[0]?.delta?.audio;
+          if (a?.data) parts.push(a.data);
+          if (typeof o?.usage?.cost === 'number') cost = o.usage.cost;
+        } catch {}
+      }
+    }
+    const b64 = parts.join('').replace(/\s/g, '');
+    if (!b64) throw new MediaError(`Music failed (${m}): no audio in the answer`);
+    if (MARKUP > 1) charge(uid, (cost ?? EST.music) * (MARKUP - 1));
+    return { file: save(dir, Buffer.from(b64, 'base64'), 'audio/mpeg', 'music'), model: m, cost_usd: cost === null ? null : +(cost * MARKUP).toFixed(4) };
+  } finally {
+    release();
+  }
+}
+
+// ---------------------------------------------------------------- speech (direct)
+
+/** Voices a speech model lists on OpenRouter (cached). */
+const voiceCache = new Map();
+export async function speechVoices(m) {
+  if (voiceCache.has(m)) return voiceCache.get(m);
+  let v = [];
+  try {
+    const res = await or('/models?output_modalities=speech', { ms: 20_000 });
+    if (res.ok) v = ((await res.json()).data || []).find((x) => x.id === m)?.supported_voices || [];
+  } catch {}
+  voiceCache.set(m, v.map(String));
+  return voiceCache.get(m);
+}
+
+export async function generateSpeech(uid, dir, { text, voice, model }) {
+  const m = model || TTS_MODELS[0];
+  if (!TTS_MODELS.includes(m)) throw new MediaError(`Unknown voice model ${m}. Use one of: ${TTS_MODELS.join(', ')}`);
+  const cost = (text.length / 1000) * EST.ttsPer1k;
+  const release = await hold(uid, cost * MARKUP, { direct: true });
+  try {
+    const body = { model: m, input: text, response_format: 'mp3' };
+    const v = voice || DEFAULT_VOICE;
+    if (v) body.voice = v;
+    let res = await or('/audio/speech', { method: 'POST', body });
+    if (res.status === 400) {
+      // unknown or missing voice: retry once with a voice this model lists
+      const msg = await errorText(res);
+      if (!/voice/i.test(msg)) throw new MediaError(`Speech failed (${m}): ${msg}`);
+      const voices = await speechVoices(m);
+      const pickVoice = voices.find((x) => x !== body.voice);
+      if (!pickVoice) throw new MediaError(`Speech failed (${m}): ${msg}`);
+      body.voice = pickVoice;
+      res = await or('/audio/speech', { method: 'POST', body });
+    }
+    if (!res.ok) throw new MediaError(`Speech failed (${m}): ${await errorText(res)}`);
+    const bytes = Buffer.from(await res.arrayBuffer());
+    charge(uid, cost * MARKUP, { direct: true });
+    return { file: save(dir, bytes, 'audio/mpeg', 'voice'), model: m, voice: body.voice || null, cost_usd: +(cost * MARKUP).toFixed(4) };
+  } finally {
+    release();
+  }
+}
+
+// ---------------------------------------------------------------- video (direct, async)
+
+let caps = null;
+async function videoCaps() {
+  if (caps && Date.now() - caps.at < 3600_000) return caps.map;
+  const map = {};
+  try {
+    const res = await or('/videos/models', { ms: 20_000 });
+    if (res.ok) {
+      const j = await res.json();
+      for (const x of j.data ?? j.models ?? []) map[x.id] = x;
+    }
+  } catch {}
+  caps = { at: Date.now(), map };
+  return map;
+}
+
+async function toPngDataUrl(file, ffmpeg) {
+  let p = file;
+  if (!/\.(png|jpe?g)$/i.test(file)) {
+    p = file.replace(/\.[a-z0-9]+$/i, '') + '-frame.png';
+    await promisify(execFile)(ffmpeg.bin, [...ffmpeg.args, '-y', '-loglevel', 'error', '-i', file, p], { cwd: ffmpeg.cwd, timeout: 60_000 });
+  }
+  const type = /\.jpe?g$/i.test(p) ? 'image/jpeg' : 'image/png';
+  return `data:${type};base64,${fs.readFileSync(p).toString('base64')}`;
+}
+
+/** Starts a video; `onDone` is awaited by the job runner. Returns the job body (async function). */
+export function videoTask(uid, dir, args, { localFile, ffmpeg }) {
+  return async (job) => {
+    const m = args.model || VIDEO_MODELS[0];
+    if (!m || !VIDEO_MODELS.includes(m)) throw new MediaError(`Unknown video model ${m}. Use one of: ${VIDEO_MODELS.join(', ')}`);
+    const c = (await videoCaps())[m] || {};
+    const durs = (c.supported_durations || []).filter((d) => d > 0);
+    let duration = args.duration;
+    if (durs.length) {
+      if (duration && !durs.includes(duration)) duration = durs.reduce((a, b) => (Math.abs(b - duration) < Math.abs(a - duration) ? b : a));
+      if (!duration) duration = Math.max(...durs.filter((d) => d <= MAX_CLIP), Math.min(...durs));
+    }
+    duration = Math.min(duration || 6, MAX_CLIP);
+    const body = { model: m, prompt: args.prompt, duration };
+    if (args.aspect_ratio) body.aspect_ratio = args.aspect_ratio;
+    const resList = c.supported_resolutions || RESOLUTIONS;
+    body.resolution = RESOLUTIONS.find((r) => resList.includes(r)) || RESOLUTIONS[0];
+    if (args.first_frame_url) {
+      const own = localFile(args.first_frame_url);
+      body.frame_images = [{ type: 'image_url', image_url: { url: own ? await toPngDataUrl(own, ffmpeg) : args.first_frame_url }, frame_type: 'first_frame' }];
+    }
+    const est = EST.videoPerSecond * duration * MARKUP;
+    const release = await hold(uid, est, { direct: true });
+    try {
+      job.stage = 'submitting';
+      let res = await or('/videos', { method: 'POST', body });
+      if (!res.ok) throw new MediaError(`Video failed (${m}): ${await errorText(res)}`);
+      const id = (await res.json())?.id;
+      if (!id) throw new MediaError(`Video failed (${m}): no job id`);
+      const end = Date.now() + Number(env('VIDEO_MAX_WAIT_SECONDS', '900')) * 1000;
+      let st = {};
+      while (Date.now() < end) {
+        if (job.state === 'cancelled') throw new MediaError('cancelled');
+        await new Promise((r) => setTimeout(r, 5000));
+        res = await or(`/videos/${encodeURIComponent(id)}`, { ms: 30_000 }).catch(() => null);
+        if (!res?.ok) continue;
+        st = await res.json();
+        job.stage = `generating (${st.status || '...'})`;
+        if (['completed', 'failed', 'cancelled', 'error'].includes(st.status)) break;
+      }
+      if (st.status !== 'completed') throw new MediaError(`Video failed (${m}): ${st.status || 'timed out'} ${st.error?.message || st.error || ''}`.trim());
+      res = await or(`/videos/${encodeURIComponent(id)}/content?index=0`, { ms: 300_000 });
+      if (!res.ok) throw new MediaError(`Video download failed: ${await errorText(res)}`);
+      const bytes = Buffer.from(await res.arrayBuffer());
+      const cost = typeof st?.usage?.cost === 'number' ? st.usage.cost : EST.videoPerSecond * duration;
+      charge(uid, cost * MARKUP, { direct: true });
+      return { ok: true, file: save(dir, bytes, 'video/mp4', 'clip'), model: m, seconds: duration, cost_usd: +(cost * MARKUP).toFixed(4) };
+    } finally {
+      release();
+    }
+  };
+}
+
+export { CreditError };

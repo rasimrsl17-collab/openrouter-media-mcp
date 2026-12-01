@@ -1,0 +1,85 @@
+// Fake OpenRouter (:4777) and LiteLLM (:4778) for tests. Real png/mp3/mp4 bytes made with ffmpeg.
+import { execFileSync } from 'node:child_process';
+import fs from 'node:fs';
+import express from 'express';
+
+const A = '/tmp/rm-mock';
+fs.mkdirSync(A, { recursive: true });
+const make = (f, args) => fs.existsSync(`${A}/${f}`) || execFileSync('ffmpeg', ['-loglevel', 'error', '-y', ...args, `${A}/${f}`]);
+make('img.png', ['-f', 'lavfi', '-i', 'gradients=s=720x1280:c0=0x204060:c1=0xd0a070:duration=1', '-frames:v', '1']);
+make('tone.mp3', ['-f', 'lavfi', '-i', 'sine=f=330:d=3', '-ac', '2']);
+make('clip.mp4', ['-f', 'lavfi', '-i', 'testsrc2=s=720x1280:d=4:r=30', '-pix_fmt', 'yuv420p']);
+const IMG = fs.readFileSync(`${A}/img.png`).toString('base64');
+const MP3 = fs.readFileSync(`${A}/tone.mp3`);
+const MP4 = fs.readFileSync(`${A}/clip.mp4`);
+
+export const seen = [];
+// ---- OpenRouter
+const or = express();
+or.use(express.json({ limit: '20mb' }));
+or.use((req, res, next) => (req.get('authorization') === 'Bearer or-key' ? next() : res.status(401).json({ error: { message: 'bad key' } })));
+or.post('/images', (req, res) => {
+  seen.push({ api: 'or', path: '/images', body: req.body });
+  res.json({ data: [{ b64_json: IMG, media_type: 'image/png' }], usage: { cost: 0.03 } });
+});
+const videos = new Map();
+or.get('/videos/models', (_q, res) => res.json({ data: [{ id: 'google/veo-3.1-lite', supported_durations: [4, 6, 8], supported_resolutions: ['720p'], supported_frame_images: ['first_frame'] }] }));
+or.post('/videos', (req, res) => {
+  seen.push({ api: 'or', path: '/videos', body: { ...req.body, frame_images: req.body.frame_images?.map((f) => ({ ...f, image_url: { url: f.image_url.url.slice(0, 30) } })) } });
+  const id = 'vid' + videos.size;
+  videos.set(id, Date.now());
+  res.json({ id, status: 'pending' });
+});
+or.get('/videos/:id', (req, res) => res.json(Date.now() - videos.get(req.params.id) > 6000 ? { id: req.params.id, status: 'completed', usage: { cost: 0.4 } } : { id: req.params.id, status: 'in_progress' }));
+or.get('/videos/:id/content', (_q, res) => res.type('video/mp4').send(MP4));
+or.get('/models', (_q, res) => res.json({ data: [{ id: 'elevenlabs/eleven-v4-turbo', supported_voices: ['George', 'Rachel'] }] }));
+or.post('/audio/speech', (req, res) => {
+  seen.push({ api: 'or', path: '/audio/speech', body: req.body });
+  if (!req.body.voice) return res.status(400).json({ error: { message: 'voice is required for this model' } });
+  res.type('audio/mpeg').send(MP3);
+});
+
+// ---- LiteLLM
+export const customers = new Map();
+export const updates = [];
+const ll = express();
+ll.use(express.json({ limit: '20mb' }));
+const admin = (req, res, next) => (req.get('authorization') === 'Bearer admin-key' ? next() : res.status(401).json({ error: 'no' }));
+const mediaKey = (req, res, next) => (req.get('authorization') === 'Bearer media-key' ? next() : res.status(401).json({ error: { message: 'bad media key' } }));
+ll.get('/customer/info', admin, (req, res) => {
+  const c = customers.get(req.query.end_user_id);
+  if (!c) return res.status(400).json({ error: 'not found' });
+  res.json({ user_id: req.query.end_user_id, spend: c.spend, blocked: false, models: c.models || [], litellm_budget_table: { max_budget: c.max_budget } });
+});
+ll.post('/customer/update', admin, (req, res) => {
+  const c = customers.get(req.body.user_id);
+  updates.push({ id: req.body.user_id, from: c.max_budget, to: req.body.max_budget });
+  c.max_budget = req.body.max_budget;
+  res.json({ ok: true });
+});
+function spend(user, usd) {
+  const c = customers.get(user);
+  if (!c) return 'no customer';
+  if (c.spend + usd > c.max_budget) return 'Budget has been exceeded';
+  c.spend = +(c.spend + usd).toFixed(6);
+  return null;
+}
+ll.post('/v1/images/generations', mediaKey, (req, res) => {
+  seen.push({ api: 'litellm', path: '/v1/images/generations', body: req.body });
+  const err = spend(req.body.user, 0.007);
+  if (err) return res.status(400).json({ error: { message: err } });
+  res.json({ data: [{ b64_json: IMG }], usage: { cost: 0.007 } });
+});
+ll.post('/v1/chat/completions', mediaKey, (req, res) => {
+  seen.push({ api: 'litellm', path: '/v1/chat/completions', body: req.body });
+  const err = spend(req.body.user, 0.04);
+  if (err) return res.status(400).json({ error: { message: err } });
+  res.type('text/event-stream');
+  const b64 = MP3.toString('base64');
+  for (let i = 0; i < b64.length; i += 4000) res.write(`data: ${JSON.stringify({ choices: [{ delta: { audio: { data: b64.slice(i, i + 4000) } } }] })}\n\n`);
+  res.write(`data: ${JSON.stringify({ choices: [], usage: { cost: 0.04 } })}\n\n`);
+  res.end('data: [DONE]\n\n');
+});
+
+export const start = () =>
+  Promise.all([new Promise((r) => or.listen(4777, r)), new Promise((r) => ll.listen(4778, r))]);

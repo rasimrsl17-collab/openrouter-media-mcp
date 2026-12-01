@@ -15,7 +15,7 @@ COPY remotion-base/package.json remotion-base/package-lock.json remotion-base/
 RUN cd remotion-base && npm ci --no-audit --no-fund && npx remotion browser ensure
 COPY package.json package-lock.json ./
 RUN npm ci --omit=dev --no-audit --no-fund
-COPY server.js worker.mjs guide.md ./
+COPY server.js worker.mjs budget.js media.js guide.md ./
 
 RUN useradd -m -u 10001 remotion && mkdir -p /data/remotion && chown -R remotion /data/remotion /app
 USER remotion

@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
-# Removes the old openrouter-media and studio MCPs and installs the remotion MCP (Node + Remotion only)
-# next to a Docker-based LibreChat (LibreChat-API + LibreChat-NGINX containers).
+# Installs the remotion MCP (Remotion + paid AI media through LiteLLM) next to a Docker-based LibreChat.
+# Run deploy/remove-old-mcps.sh first, and deploy/litellm-add-media.sh on the LiteLLM server.
 #
-#   1. removes containers openrouter-media, revideo-render, studio-mcp, rig-service (their data volumes stay)
-#   2. builds and runs remotion-mcp on LibreChat's Docker network (volume remotion-data)
-#   3. librechat.yaml: removes openrouter-media and studio, adds remotion
-#   4. nginx: removes /mcp-media/ and /studio/ locations, adds /remotion/files/ (video links), reloads
+#   0. settings: from openrouter-media-mcp/.env (OpenRouter key, LiteLLM, models) + the new LiteLLM media key
+#   1. checks the LiteLLM connection and keys
+#   2. builds and runs remotion-mcp on LibreChat's Docker network (volume remotion-data), test render
+#   3. librechat.yaml: adds remotion
+#   4. nginx: adds /remotion/files/ (video links), reloads
 #   5. restarts LibreChat-API and checks
 #
 # Usage:  bash /root/LibreChat/openrouter-media-mcp/deploy/install-remotion-mcp.sh    (safe to run again)
@@ -34,24 +35,71 @@ for c in "$API_CONTAINER" "$NGINX_CONTAINER"; do
   docker inspect "$c" >/dev/null 2>&1 || { red "Konteyner tapılmadı: $c"; exit 1; }
 done
 old_val() { [ -f "$REPO/.env" ] && grep -E "^$1=" "$REPO/.env" | tail -1 | cut -d= -f2- | tr -d '"' || true; }
-if [ ! -f "$ENVF" ]; then
-  SECRET="$(old_val MCP_SHARED_SECRET)"
-  [ "${#SECRET}" -ge 32 ] || SECRET="$(head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n')"
+cur_val() { [ -f "$ENVF" ] && grep -E "^$1=" "$ENVF" | tail -1 | cut -d= -f2- || true; }
+pick() { local v; v="$(cur_val "$1")"; [ -n "$v" ] || v="$(old_val "${2:-$1}")"; printf '%s' "${v:-${3:-}}"; }
+
+SECRET="$(pick MCP_SHARED_SECRET)"
+[ "${#SECRET}" -ge 32 ] || SECRET="$(head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n')"
+PUBLIC="$(cur_val PUBLIC_BASE_URL)"
+if [ -z "$PUBLIC" ]; then
   ORIGIN="$(old_val PUBLIC_BASE_URL | sed -E 's#^(https?://[^/]+).*#\1#')"
-  if [ -z "$ORIGIN" ]; then
-    read -r -p "Saytın ünvanı (məs. https://velorafy.com): " ORIGIN
-  fi
+  [ -n "$ORIGIN" ] || read -r -p "Saytın ünvanı (məs. https://velorafy.com): " ORIGIN
   case "$ORIGIN" in https://*) ;; *) red "Ünvan https:// ilə başlamalıdır"; exit 1;; esac
-  umask 077
-  cat > "$ENVF" <<EOF
-MCP_SHARED_SECRET=$SECRET
-PUBLIC_BASE_URL=${ORIGIN%/}/remotion
-RENDER_PARALLEL=2
-REMOTION_CONCURRENCY=2
-MAX_VIDEO_SECONDS=180
-RENDERS_PER_DAY=20
-EOF
+  PUBLIC="${ORIGIN%/}/remotion"
 fi
+OR_KEY="$(pick OPENROUTER_API_KEY)"
+LITELLM_URL="$(pick LITELLM_URL)"
+ADMIN_KEY="$(pick LITELLM_ADMIN_KEY LITELLM_CUSTOMER_KEY)"
+MEDIA_KEY="$(cur_val LITELLM_MEDIA_KEY)"
+[ -n "$OR_KEY" ] || { read -s -p "OpenRouter açarı: " OR_KEY; echo; }
+[ -n "$LITELLM_URL" ] || read -r -p "LiteLLM ünvanı (məs. http://10.116.0.7:4000): " LITELLM_URL
+[ -n "$MEDIA_KEY" ] || { read -s -p "LiteLLM media açarı (litellm-add-media.sh verdi): " MEDIA_KEY; echo; }
+LITELLM_URL="${LITELLM_URL%/}"
+
+step "1/5 LiteLLM yoxlanılır"
+code() { curl -s -o /dev/null -w '%{http_code}' -m 10 "$@" || true; }
+[ "$(code "$LITELLM_URL/health/liveliness")" = 200 ] || { red "LiteLLM-ə qoşulmaq olmur: $LITELLM_URL"; exit 1; }
+C="$(code -H "Authorization: Bearer $MEDIA_KEY" "$LITELLM_URL/v1/models")"
+[ "$C" = 200 ] || { red "LiteLLM media açarı işləmir (HTTP $C)"; exit 1; }
+# a customer update for a user that does not exist: 400/404 = key may update customers, 401/403 = it may not
+C="$(code -X POST -H "Authorization: Bearer $ADMIN_KEY" -H 'Content-Type: application/json' -d '{"user_id":"__permission_check__","max_budget":1}' "$LITELLM_URL/customer/update")"
+if [ "$C" = 401 ] || [ "$C" = 403 ] || [ -z "$ADMIN_KEY" ]; then
+  echo "Balansdan xərc çıxmaq üçün LiteLLM master key lazımdır (indiki açar: HTTP $C)."
+  read -s -p "LiteLLM master key: " ADMIN_KEY; echo
+  C="$(code -X POST -H "Authorization: Bearer $ADMIN_KEY" -H 'Content-Type: application/json' -d '{"user_id":"__permission_check__","max_budget":1}' "$LITELLM_URL/customer/update")"
+  { [ "$C" = 401 ] || [ "$C" = 403 ]; } && { red "Bu açar da balans dəyişə bilmir (HTTP $C)"; exit 1; }
+fi
+umask 077
+{
+  echo "MCP_SHARED_SECRET=$SECRET"
+  echo "PUBLIC_BASE_URL=$PUBLIC"
+  echo "OPENROUTER_API_KEY=$OR_KEY"
+  echo "LITELLM_URL=$LITELLM_URL"
+  echo "LITELLM_MEDIA_KEY=$MEDIA_KEY"
+  echo "LITELLM_ADMIN_KEY=$ADMIN_KEY"
+  echo "IMAGE_MODELS_LITELLM=$(pick IMAGE_MODELS_LITELLM '' 'recraft-v4.1-flash-v2,flux.2-klein-4b,seedream-5-0-flash')"
+  echo "IMAGE_MODELS_DIRECT=$(pick IMAGE_MODELS_DIRECT '' 'black-forest-labs/flux-3-image-klein')"
+  echo "MUSIC_MODELS_LITELLM=$(pick MUSIC_MODELS_LITELLM '' 'lyria-3-pro-preview,lyria-3-clip-preview')"
+  echo "VIDEO_MODELS=$(pick VIDEO_MODELS ALLOWED_VIDEO_MODELS)"
+  echo "TTS_MODELS=$(pick TTS_MODELS '' 'elevenlabs/eleven-v4-turbo')"
+  echo "DEFAULT_TTS_VOICE=$(cur_val DEFAULT_TTS_VOICE)"
+  echo "ALLOWED_VIDEO_RESOLUTIONS=$(pick ALLOWED_VIDEO_RESOLUTIONS ALLOWED_VIDEO_RESOLUTIONS '480p,720p')"
+  echo "COST_MARKUP=$(pick COST_MARKUP COST_MARKUP 1)"
+  echo "ESTIMATE_IMAGE_USD=$(pick ESTIMATE_IMAGE_USD ESTIMATE_IMAGE_USD 0.08)"
+  echo "ESTIMATE_VIDEO_USD_PER_SECOND=$(pick ESTIMATE_VIDEO_USD_PER_SECOND ESTIMATE_VIDEO_USD_PER_SECOND 0.08)"
+  echo "ESTIMATE_TTS_USD_PER_1K_CHARS=$(pick ESTIMATE_TTS_USD_PER_1K_CHARS ESTIMATE_TTS_USD_PER_1K_CHARS 0.03)"
+  echo "ESTIMATE_MUSIC_USD=$(pick ESTIMATE_MUSIC_USD ESTIMATE_MUSIC_USD 0.08)"
+  echo "DIRECT_USD_PER_DAY=$(pick DIRECT_USD_PER_DAY '' 30)"
+  echo "RENDER_PARALLEL=$(pick RENDER_PARALLEL '' 2)"
+  echo "REMOTION_CONCURRENCY=$(pick REMOTION_CONCURRENCY '' 2)"
+  echo "MAX_VIDEO_SECONDS=$(pick MAX_VIDEO_SECONDS '' 180)"
+  echo "RENDERS_PER_DAY=$(pick RENDERS_PER_DAY '' 20)"
+} > "$ENVF.new"
+mv "$ENVF.new" "$ENVF"
+grep -E '^(VIDEO_MODELS|TTS_MODELS|IMAGE_MODELS_LITELLM|IMAGE_MODELS_DIRECT|MUSIC_MODELS_LITELLM|COST_MARKUP)=' "$ENVF"
+unset OR_KEY MEDIA_KEY ADMIN_KEY
+green "OK"
+
 SECRET="$(grep -E '^MCP_SHARED_SECRET=' "$ENVF" | cut -d= -f2-)"
 PUBLIC="$(grep -E '^PUBLIC_BASE_URL=' "$ENVF" | cut -d= -f2-)"
 echo "Video linkləri: $PUBLIC/files/..."
@@ -65,12 +113,6 @@ restore() {
   cat "$NGINX_CONF.bak-remotion-$TS" > "$NGINX_CONF"
   red "librechat.yaml və nginx konfiqi geri qaytarıldı"
 }
-
-step "1/5 Köhnə MCP konteynerləri silinir"
-for c in openrouter-media revideo-render studio-mcp rig-service; do
-  if docker inspect "$c" >/dev/null 2>&1; then docker rm -f "$c" >/dev/null && echo "silindi: $c"; fi
-done
-green "OK"
 
 step "2/5 remotion-mcp qurulur (ilk dəfə 5-10 dəqiqə)"
 docker build -t "$NAME" "$REPO/remotion-mcp"

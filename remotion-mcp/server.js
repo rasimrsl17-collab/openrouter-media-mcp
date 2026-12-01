@@ -13,6 +13,8 @@ import { z } from 'zod';
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
+import { CreditError, available, initBudget, pendingFor } from './budget.js';
+import * as media from './media.js';
 
 const HERE = path.dirname(new URL(import.meta.url).pathname);
 const env = (k, d) => (process.env[k] ?? '').trim() || d;
@@ -36,6 +38,8 @@ if (!SECRET) {
   process.exit(1);
 }
 fs.mkdirSync(DATA_DIR, { recursive: true });
+initBudget(DATA_DIR);
+const FFMPEG = { bin: process.execPath, args: [path.join(BASE, 'node_modules/@remotion/cli/remotion-cli.js'), 'ffmpeg'], cwd: BASE };
 
 // ---------------------------------------------------------------- users, projects, files
 
@@ -47,6 +51,17 @@ function userDir(uid) {
 }
 const fileUrl = (uid, abs) =>
   `${PUBLIC}/files/${userHash(uid)}/${path.relative(userDir(uid), abs).split(path.sep).map(encodeURIComponent).join('/')}`;
+
+const mediaDir = (uid) => path.join(userDir(uid), 'media');
+/** Our own media link -> local file of this user (or null). */
+function localFile(uid, url) {
+  const prefix = `${PUBLIC}/files/${userHash(uid)}/media/`;
+  if (!String(url).startsWith(prefix)) return null;
+  const name = decodeURIComponent(String(url).slice(prefix.length));
+  if (!/^[A-Za-z0-9._-]+$/.test(name)) return null;
+  const p = path.join(mediaDir(uid), name);
+  return fs.existsSync(p) ? p : null;
+}
 
 function projectDir(uid, id) {
   if (!/^[a-z0-9][a-z0-9-]{0,40}$/.test(id || '')) throw new UserError('Unknown project id. Use create_project first.');
@@ -204,7 +219,7 @@ function run(job) {
 
 function startJob(uid, dir, spec, finish, timeout = RENDER_TIMEOUT) {
   for (const j of jobs.values()) {
-    if (j.uid === uid && (j.state === 'queued' || j.state === 'running')) {
+    if (j.uid === uid && !j.media && (j.state === 'queued' || j.state === 'running')) {
       throw new UserError(`Job ${j.id} (${j.spec.mode}) is still running. Call job_status with that job_id first.`);
     }
   }
@@ -215,9 +230,26 @@ function startJob(uid, dir, spec, finish, timeout = RENDER_TIMEOUT) {
   return job;
 }
 
+function startMediaJob(uid, label, task, finish) {
+  const mine = [...jobs.values()].filter((j) => j.uid === uid && j.media && (j.state === 'queued' || j.state === 'running'));
+  if (mine.length >= 3) throw new UserError(`You already have ${mine.length} media jobs running. Wait for them with job_status.`);
+  const job = { id: crypto.randomBytes(6).toString('hex'), uid, media: true, spec: { mode: label }, state: 'running', created: Date.now(), started: Date.now() };
+  jobs.set(job.id, job);
+  task(job)
+    .then((r) => finish(r))
+    .catch((err) => ({ ok: false, error: err.message }))
+    .then((r) => {
+      job.result = r;
+      if (job.state !== 'cancelled') job.state = r.ok ? 'done' : 'failed';
+      job.finished = Date.now();
+    });
+  return job;
+}
+
 function view(job) {
   const v = { job_id: job.id, kind: job.spec.mode, state: job.state };
   if (job.state === 'queued') v.queue_position = queue.indexOf(job) + 1;
+  if (job.state === 'running' && job.stage) v.stage = job.stage;
   if (job.state === 'running' && job.progressFile) {
     try {
       v.progress_percent = Number(fs.readFileSync(job.progressFile, 'utf8'));
@@ -405,6 +437,83 @@ const tools = {
     },
   },
 
+  generate_image: {
+    description:
+      'Make a picture with AI (paid from the user\'s credit). Returns a link to use in Remotion code (<Img src=...>) ' +
+      'or as first_frame_url of generate_video. Write the prompt in English; ask for no text in the picture.',
+    schema: z.object({
+      prompt: z.string().min(3).max(4000),
+      aspect_ratio: z.enum(['9:16', '16:9', '1:1', '4:5', '3:4', '4:3']).default('9:16'),
+      model: z.enum([...media.IMAGE_LITELLM, ...media.IMAGE_DIRECT]).optional().describe('Leave out for the default model'),
+    }),
+    run: async (a, uid) => {
+      const r = await media.generateImage(uid, mediaDir(uid), a);
+      return { ok: true, url: fileUrl(uid, r.file), model: r.model, cost_usd: r.cost_usd };
+    },
+  },
+
+  generate_music: {
+    description: 'Make background music with AI (paid). Describe genre, mood, instruments, tempo; say "instrumental". Returns an mp3 link for <Audio src=...>.',
+    schema: z.object({
+      prompt: z.string().min(3).max(2000),
+      model: z.enum(media.MUSIC_LITELLM).optional().describe('Leave out for the default model'),
+    }),
+    run: async (a, uid) => {
+      const r = await media.generateMusic(uid, mediaDir(uid), a);
+      return { ok: true, url: fileUrl(uid, r.file), model: r.model, cost_usd: r.cost_usd, next: 'Use get_media_info for its length.' };
+    },
+  },
+
+  generate_speech: {
+    description: 'Read text aloud with an AI voice (paid). Any language. Returns an mp3 link for <Audio src=...>; use get_media_info for its length.',
+    schema: z.object({
+      text: z.string().min(1).max(5000),
+      voice: z.string().max(80).optional().describe('Voice id; leave out for the default voice'),
+      model: z.enum(media.TTS_MODELS.length ? media.TTS_MODELS : ['none']).optional(),
+    }),
+    run: async (a, uid) => {
+      const r = await media.generateSpeech(uid, mediaDir(uid), a);
+      return { ok: true, url: fileUrl(uid, r.file), model: r.model, voice: r.voice, cost_usd: r.cost_usd };
+    },
+  },
+
+  generate_video: {
+    description:
+      'Make a short AI video clip (paid, 4-10 s, takes 1-5 minutes). Use only where real motion is needed. ' +
+      'first_frame_url: a picture link to start from (e.g. from generate_image). Returns job_id: call job_status until done; ' +
+      'the result has the mp4 link for <OffthreadVideo src=...>.',
+    schema: z.object({
+      prompt: z.string().min(3).max(4000),
+      first_frame_url: z.string().url().optional(),
+      duration: z.number().int().min(2).max(20).optional(),
+      aspect_ratio: z.enum(['9:16', '16:9', '1:1']).default('9:16'),
+      model: z.enum(media.VIDEO_MODELS.length ? media.VIDEO_MODELS : ['none']).optional(),
+      wait_seconds: z.number().int().min(0).max(WAIT_MAX).default(60),
+    }),
+    run: async (a, uid, signal) => {
+      if (!media.VIDEO_MODELS.length) throw new UserError('Video is not set up on this server.');
+      await available(uid).then((left) => {
+        if (left <= 0) throw new UserError('Not enough credit for a video.');
+      });
+      const job = startMediaJob(
+        uid,
+        'video',
+        media.videoTask(uid, mediaDir(uid), a, { localFile: (u) => localFile(uid, u), ffmpeg: FFMPEG }),
+        (r) => (r.ok ? { ok: true, url: fileUrl(uid, r.file), model: r.model, seconds: r.seconds, cost_usd: r.cost_usd } : r),
+      );
+      return waitFor(job, a.wait_seconds, signal);
+    },
+  },
+
+  credit_status: {
+    description: "The user's remaining credit in USD (shared with chat).",
+    schema: z.object({}),
+    run: async (a, uid) => {
+      const left = await available(uid);
+      return { remaining_usd: left === Infinity ? null : +left.toFixed(4), pending_charges_usd: +pendingFor(uid).toFixed(4) };
+    },
+  },
+
   get_media_info: {
     description: 'Duration (seconds) and size of an audio/video/picture link, to set durationInFrames correctly.',
     schema: z.object({ url: z.string().url() }),
@@ -463,7 +572,7 @@ function buildServer(uid) {
       }
       return { content, isError: r?.result?.ok === false || r?.ok === false };
     } catch (err) {
-      if (err instanceof UserError) return fail(err.message);
+      if (err instanceof UserError || err instanceof CreditError || err instanceof media.MediaError) return fail(err.message);
       console.error('[tool]', req.params.name, err);
       return fail(`${req.params.name} failed: ${err.message}`);
     }
@@ -493,7 +602,9 @@ app.get('/health', (_req, res) => res.json({ ok: true, remotion: fs.existsSync(p
 app.get('/files/:user/{*rest}', (req, res) => {
   const { user } = req.params;
   const rel = [].concat(req.params.rest || []).join('/');
-  if (!/^[0-9a-f]{24}$/.test(user) || !/^projects\/[a-z0-9-]+\/out\/[A-Za-z0-9._-]+\.(mp4|jpg|png)$/.test(rel)) {
+  const okPath =
+    /^projects\/[a-z0-9-]+\/out\/[A-Za-z0-9._-]+\.(mp4|jpg|png)$/.test(rel) || /^media\/[A-Za-z0-9._-]+\.(png|jpg|webp|mp3|wav|mp4)$/.test(rel);
+  if (!/^[0-9a-f]{24}$/.test(user) || !okPath) {
     return res.status(404).send('not found');
   }
   const abs = path.join(DATA_DIR, 'users', user, rel);

@@ -1,0 +1,138 @@
+// Paid media through the MCP: LiteLLM-routed pictures/music, direct video/speech, credit, and a render using them.
+import assert from 'node:assert/strict';
+import { execFileSync, spawn } from 'node:child_process';
+import fs from 'node:fs';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
+import { start, customers, updates, seen } from './mock.mjs';
+
+await start();
+customers.set('user-1', { spend: 0, max_budget: 2 });
+customers.set('poor', { spend: 0, max_budget: 0.02 });
+customers.set('free', { spend: 0, max_budget: 0.0012, models: ['gemma'] });
+
+fs.rmSync('/tmp/rm-media-data', { recursive: true, force: true });
+const env = { ...process.env, PORT: '3712', MCP_SHARED_SECRET: 'testsecret', DATA_DIR: '/tmp/rm-media-data', PUBLIC_BASE_URL: 'http://127.0.0.1:3712',
+  LITELLM_URL: 'http://127.0.0.1:4778', LITELLM_MEDIA_KEY: 'media-key', LITELLM_ADMIN_KEY: 'admin-key', OPENROUTER_API_KEY: 'or-key',
+  OPENROUTER_BASE_URL: 'http://127.0.0.1:4777', VIDEO_MODELS: 'google/veo-3.1-lite', TTS_MODELS: 'elevenlabs/eleven-v4-turbo', COST_MARKUP: '1.5' };
+for (const k of ['HTTP_PROXY', 'HTTPS_PROXY', 'http_proxy', 'https_proxy']) delete env[k];
+const srv = spawn(process.execPath, ['server.js'], { env, stdio: ['ignore', 'pipe', 'pipe'] });
+let log = '';
+srv.stdout.on('data', (d) => (log += d));
+srv.stderr.on('data', (d) => (log += d));
+for (let i = 0; i < 50 && !log.includes('listening'); i++) await new Promise((r) => setTimeout(r, 100));
+
+let n = 0;
+const ok = (m) => console.log(`ok ${++n} - ${m}`);
+const conn = async (uid) => {
+  const c = new Client({ name: 't', version: '1' });
+  await c.connect(new StreamableHTTPClientTransport(new URL('http://127.0.0.1:3712/mcp'), { requestInit: { headers: { 'x-api-key': 'testsecret', 'x-user-id': uid } } }));
+  return c;
+};
+const call = (c, name, args) => c.callTool({ name, arguments: args }, undefined, { timeout: 600000 });
+const J = (r) => JSON.parse(r.content[0].text);
+const wait = async (c, v) => {
+  while (v.state === 'queued' || v.state === 'running') v = J(await call(c, 'job_status', { job_id: v.job_id, wait_seconds: 20 }));
+  return v;
+};
+const settle = async () => {
+  for (let i = 0; i < 30; i++) {
+    const r = J(await call(c, 'credit_status', {}));
+    if (r.pending_charges_usd === 0) return r;
+    await new Promise((x) => setTimeout(x, 200));
+  }
+};
+const c = await conn('user-1');
+
+const names = (await c.listTools()).tools.map((t) => t.name);
+for (const t of ['generate_image', 'generate_video', 'generate_speech', 'generate_music', 'credit_status', 'create_project', 'render_video']) assert.ok(names.includes(t), t);
+ok('tools: ' + names.length);
+
+// picture through LiteLLM: LiteLLM charges 0.007 itself, the MCP charges the markup part (0.0035)
+let r = J(await call(c, 'generate_image', { prompt: 'a red apple', aspect_ratio: '9:16' }));
+assert.equal(r.ok, true, JSON.stringify(r));
+let s = seen.findLast((x) => x.path === '/v1/images/generations');
+assert.equal(s.body.user, 'user-1');
+assert.equal(s.body.model, 'recraft-v4.1-flash-v2');
+assert.deepEqual(s.body.image_config, { aspect_ratio: '9:16' });
+assert.equal((await fetch(r.url)).headers.get('content-type'), 'image/png');
+const pic = r.url;
+await settle();
+assert.equal(customers.get('user-1').spend, 0.007);
+assert.ok(Math.abs(customers.get('user-1').max_budget - (2 - 0.0035)) < 1e-6, String(customers.get('user-1').max_budget));
+ok(`picture via LiteLLM with user id; LiteLLM spend 0.007 + markup 0.0035 charged; link serves png`);
+
+// picture direct (Flux 3 Klein): charged cost x 1.5 = 0.045
+const before = customers.get('user-1').max_budget;
+r = J(await call(c, 'generate_image', { prompt: 'a pear', model: 'black-forest-labs/flux-3-image-klein' }));
+assert.equal(r.ok, true);
+assert.equal(seen.findLast((x) => x.path === '/images').body.model, 'black-forest-labs/flux-3-image-klein');
+await settle();
+assert.ok(Math.abs(before - customers.get('user-1').max_budget - 0.045) < 1e-6);
+ok('picture direct to OpenRouter, 0.045 taken off the LiteLLM balance');
+
+r = J(await call(c, 'generate_speech', { text: 'Hello world, this is a test.' }));
+assert.equal(r.ok, true);
+assert.ok((await fetch(r.url)).ok);
+const voice = r.url;
+assert.equal(r.voice, 'George');
+ok('speech (direct), missing voice -> retried with a listed voice ' + JSON.stringify({ voice: r.voice, cost: r.cost_usd }));
+
+r = J(await call(c, 'generate_music', { prompt: 'calm piano, instrumental' }));
+assert.equal(r.ok, true, JSON.stringify(r));
+assert.equal(seen.findLast((x) => x.path === '/v1/chat/completions').body.user, 'user-1');
+const music = r.url;
+const mi = J(await call(c, 'get_media_info', { url: music }));
+assert.ok(mi.seconds > 2.5 && mi.has_audio, JSON.stringify(mi));
+ok('music through LiteLLM (streamed audio) ' + JSON.stringify(mi));
+
+let v = J(await call(c, 'generate_video', { prompt: 'waves', first_frame_url: pic, duration: 5, wait_seconds: 2 }));
+assert.ok(['running', 'done'].includes(v.state), JSON.stringify(v));
+v = await wait(c, v);
+assert.equal(v.state, 'done', JSON.stringify(v));
+const vb = seen.findLast((x) => x.path === '/videos').body;
+assert.ok(vb.frame_images[0].image_url.url.startsWith('data:image/png;base64'));
+assert.equal(vb.duration, 4); // nearest supported to 5 (4 and 6 tie -> first)
+const clip = v.result.url;
+ok(`video job done (first frame sent as data, duration snapped to ${vb.duration}s), cost ${v.result.cost_usd}`);
+const cs = await settle();
+ok('credit_status ' + JSON.stringify(cs));
+
+// poor user cannot afford a video, free user gets nothing
+const cp = await conn('poor');
+r = await call(cp, 'generate_video', { prompt: 'waves at sea', wait_seconds: 30 });
+let txt = r.content[0].text;
+let pv = JSON.parse(txt.startsWith('{') ? txt : '{}');
+if (pv.job_id) pv = await wait(cp, pv);
+assert.ok(r.isError || pv.state === 'failed', txt);
+assert.match(r.isError ? txt : pv.result.error, /Not enough credit/);
+const cf = await conn('free');
+r = await call(cf, 'generate_image', { prompt: 'a red apple' });
+assert.ok(r.isError && /paid credit pack/.test(r.content[0].text));
+ok('not enough credit -> refused; free plan -> refused');
+
+// use all of it in a Remotion video
+const p = J(await call(c, 'create_project', { name: 'media test', width: 720, height: 1280, duration_seconds: 4 }));
+await call(c, 'write_files', { project_id: p.project_id, files: [
+  { path: 'src/Root.tsx', content: `import {Composition} from 'remotion';\nimport {Main} from './Main';\nexport const RemotionRoot = () => <Composition id="Main" component={Main} width={720} height={1280} fps={30} durationInFrames={120} />;\n` },
+  { path: 'src/Main.tsx', content: `import {AbsoluteFill, Audio, Img, OffthreadVideo, Sequence} from 'remotion';
+export const Main = () => (<AbsoluteFill>
+  <Sequence durationInFrames={60}><Img src="${pic}" style={{width: '100%', height: '100%'}} /></Sequence>
+  <Sequence from={60}><OffthreadVideo src="${clip}" muted /></Sequence>
+  <Audio src="${music}" volume={0.4} /><Audio src="${voice}" />
+</AbsoluteFill>);\n` },
+] });
+v = J(await call(c, 'render_video', { project_id: p.project_id, wait_seconds: 200 }));
+v = await wait(c, v);
+assert.equal(v.state, 'done', JSON.stringify(v));
+const f = '/tmp/rm-media.mp4';
+fs.writeFileSync(f, Buffer.from(await (await fetch(v.result.video)).arrayBuffer()));
+const info = JSON.parse(execFileSync('ffprobe', ['-v', 'error', '-show_streams', '-show_format', '-of', 'json', f]));
+assert.ok(info.streams.some((x) => x.codec_type === 'audio'));
+execFileSync('ffmpeg', ['-loglevel', 'error', '-y', '-ss', '1', '-i', f, '-frames:v', '1', '/tmp/rm-media-a.png']);
+execFileSync('ffmpeg', ['-loglevel', 'error', '-y', '-ss', '3', '-i', f, '-frames:v', '1', '/tmp/rm-media-b.png']);
+ok(`rendered a video from the AI picture, clip, music and voice: ${info.format.duration}s with sound`);
+
+console.log(`ALL ${n} CHECKS PASSED`);
+srv.kill();
+process.exit(0);

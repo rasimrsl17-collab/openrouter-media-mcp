@@ -27,8 +27,8 @@ ok('wrong key refused (401), GET probe gets 405 (no OAuth challenge)');
 
 const c = await connect({ 'x-api-key': 'testsecret', 'x-user-id': 'user-1' });
 const names = (await c.listTools()).tools.map((t) => t.name).sort();
-assert.deepEqual(names, ['cancel_job', 'check_project', 'create_project', 'get_media_info', 'job_status', 'list_projects', 'read_file', 'remotion_guide', 'render_still', 'render_video', 'write_files']);
-ok('only Remotion tools: ' + names.join(', '));
+assert.deepEqual(names, ['cancel_job', 'check_project', 'create_project', 'credit_status', 'generate_image', 'generate_music', 'generate_speech', 'generate_video', 'get_media_info', 'job_status', 'list_projects', 'read_file', 'remotion_guide', 'render_still', 'render_video', 'write_files']);
+ok('tools: ' + names.join(', '));
 
 const guide = (await call(c, 'remotion_guide', {})).content[0].text;
 assert.match(guide, /useCurrentFrame/);
