@@ -15,7 +15,7 @@ import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/
 import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
 import { CreditError, available, initBudget, pendingFor } from './budget.js';
 import * as media from './media.js';
-import { publicAddress, startEgressProxy } from './egress.js';
+import { safeDownload, startEgressProxy } from './egress.js';
 
 const HERE = path.dirname(new URL(import.meta.url).pathname);
 const env = (k, d) => (process.env[k] ?? '').trim() || d;
@@ -48,7 +48,7 @@ WORKER_ENV.EGRESS_PORT = String(EGRESS_PORT);
 let RENDER_IDS = null;
 if (typeof process.getuid === 'function' && process.getuid() === 0) {
   try {
-    const name = env('RENDER_USER', 'render');
+    const name = env('RENDER_USER', 'studio-render');
     RENDER_IDS = { uid: Number(execFileSync('id', ['-u', name]).toString()), gid: Number(execFileSync('id', ['-g', name]).toString()) };
     WORKER_ENV.HOME = `/tmp/render-home`;
     fs.mkdirSync(WORKER_ENV.HOME, { recursive: true });
@@ -71,7 +71,26 @@ if (!SECRET) {
   process.exit(1);
 }
 fs.mkdirSync(DATA_DIR, { recursive: true });
+fs.chmodSync(DATA_DIR, 0o711); // the render user may pass through to its project, not list or read server files
 initBudget(DATA_DIR);
+for (const f of ['ledger.json', 'counts.json', 'videos.json', 'usage.jsonl']) {
+  try {
+    fs.chmodSync(path.join(DATA_DIR, f), 0o600);
+  } catch {}
+}
+// projects made before the render user existed (or by another uid) are handed to it
+if (RENDER_IDS && fs.existsSync(path.join(DATA_DIR, 'users'))) {
+  for (const u of fs.readdirSync(path.join(DATA_DIR, 'users'))) {
+    const pr = path.join(DATA_DIR, 'users', u, 'projects');
+    if (!fs.existsSync(pr)) continue;
+    for (const x of [path.join(DATA_DIR, 'users'), path.join(DATA_DIR, 'users', u), pr]) fs.chmodSync(x, 0o711);
+    for (const id of fs.readdirSync(pr)) {
+      try {
+        if (fs.statSync(path.join(pr, id)).uid !== RENDER_IDS.uid) giveToRender(path.join(pr, id));
+      } catch {}
+    }
+  }
+}
 // Chrome (through chrome-wrapper.sh) sends the video code's traffic here; internal addresses are refused
 startEgressProxy(EGRESS_PORT);
 const FFMPEG = { bin: process.execPath, args: [path.join(BASE, 'node_modules/@remotion/cli/remotion-cli.js'), 'ffmpeg'], cwd: BASE };
@@ -177,21 +196,28 @@ function listFiles(dir, rel = '') {
 // ---------------------------------------------------------------- daily render count
 
 const COUNTS = path.join(DATA_DIR, 'counts.json');
-/** delta 0: may this user render today? 1: count one, -1: give one back. */
-function takeRender(uid, delta) {
+const LIMITS = {
+  render: RENDERS_PER_DAY,
+  still: Number(env('STILLS_PER_DAY', '200')),
+  check: Number(env('CHECKS_PER_DAY', '300')),
+};
+/** Daily counters per user. delta 0: is there room today? 1: count one, -1: give one back. */
+function take(uid, kind, delta) {
   const day = new Date().toISOString().slice(0, 10);
   let c = {};
   try {
     c = JSON.parse(fs.readFileSync(COUNTS, 'utf8'));
   } catch {}
   if (c.day !== day) c = { day, users: {} };
-  const n = c.users[uid] || 0;
-  if (delta === 0) return n < RENDERS_PER_DAY;
-  c.users[uid] = Math.max(0, n + delta);
-  fs.writeFileSync(COUNTS + '.tmp', JSON.stringify(c));
+  const key = `${uid}\u0000${kind}`;
+  const n = c.users[key] || 0;
+  if (delta === 0) return n < LIMITS[kind];
+  c.users[key] = Math.max(0, n + delta);
+  fs.writeFileSync(COUNTS + '.tmp', JSON.stringify(c), { mode: 0o600 });
   fs.renameSync(COUNTS + '.tmp', COUNTS);
   return true;
 }
+const takeRender = (uid, delta) => take(uid, 'render', delta);
 
 // ---------------------------------------------------------------- jobs (one Remotion process each)
 
@@ -205,7 +231,9 @@ function freeMb() {
     const max = fs.readFileSync('/sys/fs/cgroup/memory.max', 'utf8').trim();
     if (max !== 'max') {
       const cur = Number(fs.readFileSync('/sys/fs/cgroup/memory.current', 'utf8'));
-      return (Number(max) - cur) / 1048576;
+      // page cache (inactive_file) is given back when needed: do not count it as used
+      const inactive = Number(/^inactive_file (\d+)/m.exec(fs.readFileSync('/sys/fs/cgroup/memory.stat', 'utf8'))?.[1] || 0);
+      return (Number(max) - (cur - inactive)) / 1048576;
     }
   } catch {}
   try {
@@ -247,12 +275,15 @@ function runInner(job) {
     const result = path.join(job.dir, `.job-${job.id}.result.json`);
     const progress = path.join(job.dir, `.job-${job.id}.progress`);
     fs.writeFileSync(spec, JSON.stringify({ ...job.spec, result, progress, maxSeconds: MAX_SECONDS, maxSide: MAX_SIDE, concurrency: CONCURRENCY }));
+    const tmp = path.join(job.spec.project, '.tmp'); // Remotion's and Chrome's temp files, removed after the job
+    fs.mkdirSync(tmp, { recursive: true });
+    if (RENDER_IDS) fs.chownSync(tmp, RENDER_IDS.uid, RENDER_IDS.gid);
     const child = spawn(process.execPath, [path.join(HERE, 'worker.mjs'), spec], {
       cwd: job.spec.project,
       stdio: ['ignore', 'ignore', 'pipe'],
       detached: true,
       ...(RENDER_IDS || {}),
-      env: WORKER_ENV,
+      env: { ...WORKER_ENV, TMPDIR: tmp },
     });
     job.child = child;
     child.on('error', (err) => {
@@ -263,23 +294,25 @@ function runInner(job) {
     child.stderr.on('data', (d) => (stderr = (stderr + d).slice(-3000)));
     const timer = setTimeout(() => {
       try {
-        process.kill(-child.pid, 'SIGKILL');
+        if (child.pid) process.kill(-child.pid, 'SIGKILL');
       } catch {}
       job.timedOut = true;
     }, job.timeout);
-    child.on('exit', () => {
+    // 'close' also comes when the process could not be started at all ('exit' does not)
+    child.on('close', () => {
       clearTimeout(timer);
+      for (const d of [tmp, path.join(job.spec.project, '.bundle')]) fs.rmSync(d, { recursive: true, force: true });
       let r;
       try {
         r = JSON.parse(fs.readFileSync(result, 'utf8'));
       } catch {
-        r = { ok: false, error: job.timedOut ? 'timed out' : `the renderer stopped: ${stderr.slice(-800) || 'no output'}` };
+        r = { ok: false, error: job.timedOut ? 'timed out' : `the renderer stopped: ${job.spawnError || stderr.slice(-800) || 'no output'}` };
       }
       for (const f of [spec, result, progress]) fs.rmSync(f, { force: true });
       if (job.state === 'cancelled') r = { ok: false, error: 'cancelled' };
       job.result = job.finish ? job.finish(r) : r;
       if (job.state !== 'cancelled') job.state = job.result.ok ? 'done' : 'failed';
-      if (!job.result.ok && job.onFail) job.onFail();
+      if (!job.result.ok && job.onFail) job.onFail(r);
       job.finished = Date.now();
       delete job.child;
       resolve();
@@ -311,7 +344,7 @@ const videoStore = {
     }
   },
   write(list) {
-    fs.writeFileSync(VIDEOS + '.tmp', JSON.stringify(list));
+    fs.writeFileSync(VIDEOS + '.tmp', JSON.stringify(list), { mode: 0o600 });
     fs.renameSync(VIDEOS + '.tmp', VIDEOS);
   },
   add(rec) {
@@ -523,7 +556,9 @@ const tools = {
     schema: z.object({ project_id: z.string(), wait_seconds: z.number().int().min(0).max(WAIT_MAX).default(180) }),
     run: async (a, uid, signal) => {
       const dir = projectDir(uid, a.project_id);
+      if (!take(uid, 'check', 0)) throw new UserError(`Daily limit of checks reached (${LIMITS.check}).`);
       const job = startJob(uid, dir, { mode: 'check', project: dir }, null, 300000);
+      take(uid, 'check', 1);
       return waitFor(job, a.wait_seconds, signal);
     },
   },
@@ -538,10 +573,12 @@ const tools = {
     }),
     run: async (a, uid, signal) => {
       const dir = projectDir(uid, a.project_id);
+      if (!take(uid, 'still', 0)) throw new UserError(`Daily limit of preview frames reached (${LIMITS.still}).`);
       const out = path.join(dir, 'out', `still-${a.frame}-${Date.now()}.jpg`);
       const job = startJob(uid, dir, { mode: 'still', project: dir, composition: a.composition, frame: a.frame, out, scale: 0.5 }, (r) =>
         r.ok ? { ok: true, frame: r.frame, url: fileUrl(uid, out), file: out } : r,
       300000);
+      take(uid, 'still', 1);
       return waitFor(job, a.wait_seconds, signal);
     },
   },
@@ -561,7 +598,11 @@ const tools = {
         r.ok ? { ok: true, video: fileUrl(uid, out), seconds: r.seconds, size: `${r.width}x${r.height}` } : r,
       );
       takeRender(uid, 1);
-      job.onFail = () => takeRender(uid, -1); // failed renders do not count
+      // a render that fails because of the code (before rendering frames) does not count; one that fails or is
+      // stopped while rendering does
+      job.onFail = (r) => {
+        if (r && ['imports', 'bundle', 'compositions', 'composition'].includes(r.stage)) takeRender(uid, -1);
+      };
       return waitFor(job, a.wait_seconds, signal);
     },
   },
@@ -583,7 +624,14 @@ const tools = {
       const job = jobs.get(a.job_id.trim());
       if (!job || job.uid !== uid) throw new UserError('No such job.');
       if (job.media) throw new UserError('An AI video cannot be stopped once it is sent (it is already paid). Wait for it with job_status.');
-      if (job.state === 'queued' || job.state === 'running') {
+      if (job.state === 'queued') {
+        job.state = 'cancelled';
+        job.result = { ok: false, error: 'cancelled' };
+        job.finished = Date.now();
+        const i = queue.indexOf(job);
+        if (i >= 0) queue.splice(i, 1);
+        if (job.spec.mode === 'render') takeRender(uid, -1); // never started
+      } else if (job.state === 'running') {
         job.state = 'cancelled';
         if (job.child) {
           try {
@@ -677,23 +725,39 @@ const tools = {
   get_media_info: {
     description: 'Duration (seconds) and size of an audio/video/picture link, to set durationInFrames correctly.',
     schema: z.object({ url: z.string().url() }),
-    run: async (a) => {
+    run: async (a, uid) => {
       if (!/^https?:\/\//.test(a.url)) throw new UserError('url must be http(s)');
-      if (!MEDIA_ALLOW_HOSTS.includes(new URL(a.url).host)) {
+      // our own files are read directly; anything else is downloaded through the address filter first
+      let file = localFile(uid, a.url);
+      let tmp = null;
+      if (!file) {
+        tmp = path.join(os.tmpdir(), `probe-${crypto.randomBytes(6).toString('hex')}`);
+        const host = new URL(a.url).host;
         try {
-          await publicAddress(new URL(a.url).hostname);
+          if (MEDIA_ALLOW_HOSTS.includes(host)) {
+            const res = await fetch(a.url, { signal: AbortSignal.timeout(60_000) });
+            if (!res.ok) throw new Error(`HTTP ${res.status}`);
+            fs.writeFileSync(tmp, Buffer.from(await res.arrayBuffer()));
+          } else await safeDownload(a.url, tmp);
         } catch (err) {
-          throw new UserError(`Not allowed: ${err.message}`);
+          fs.rmSync(tmp, { force: true });
+          throw new UserError(`Could not read ${a.url}: ${err.message}`);
         }
+        file = tmp;
       }
-      const { stdout } = await promisify(execFile)(
-        process.execPath,
-        [path.join(BASE, 'node_modules/@remotion/cli/remotion-cli.js'), 'ffprobe', '-v', 'error', '-show_entries',
-          'format=duration:stream=codec_type,width,height', '-of', 'json', a.url],
-        { cwd: BASE, timeout: 60000, maxBuffer: 1 << 20 },
-      ).catch((err) => {
+      let stdout;
+      try {
+        ({ stdout } = await promisify(execFile)(
+          process.execPath,
+          [path.join(BASE, 'node_modules/@remotion/cli/remotion-cli.js'), 'ffprobe', '-v', 'error', '-show_entries',
+            'format=duration:stream=codec_type,width,height', '-of', 'json', file],
+          { cwd: BASE, timeout: 60000, maxBuffer: 1 << 20 },
+        ));
+      } catch (err) {
         throw new UserError(`Could not read ${a.url}: ${String(err.stderr || err.message).slice(-300)}`);
-      });
+      } finally {
+        if (tmp) fs.rmSync(tmp, { force: true });
+      }
       const j = JSON.parse(stdout.slice(stdout.indexOf('{')));
       const v = (j.streams || []).find((s) => s.codec_type === 'video');
       return {
@@ -761,7 +825,7 @@ function userIdFrom(req) {
 
 const app = express();
 app.disable('x-powered-by');
-app.use(express.json({ limit: '4mb' }));
+app.use(express.json({ limit: '8mb' })); // write_files: up to 30 files x 200 kB
 
 app.get('/health', (_req, res) => res.json({ ok: true, remotion: fs.existsSync(path.join(BASE, 'node_modules/remotion')), running, queued: queue.length }));
 
@@ -811,7 +875,7 @@ for (const rec of videoStore.read()) {
     async (job) => {
       job.stage = 'resumed after a restart';
       try {
-        return await media.pollVideo(job, rec);
+        return await media.pollVideo(job, rec, { resumed: true });
       } finally {
         videoStore.remove(rec);
       }

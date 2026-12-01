@@ -67,13 +67,20 @@ if [ "$C" != 200 ]; then
   C="$(code -H @<(auth "$MEDIA_KEY") "$LITELLM_URL/v1/models")"
   [ "$C" = 200 ] || { red "LiteLLM media açarı işləmir (HTTP $C)"; exit 1; }
 fi
-# a customer update for a user that does not exist: 400/404 = key may update customers, 401/403 = it may not
-C="$(code -X POST -H @<(auth "$ADMIN_KEY") -H 'Content-Type: application/json' -d '{"user_id":"__permission_check__","max_budget":1}' "$LITELLM_URL/customer/update")"
-if [ "$C" = 401 ] || [ "$C" = 403 ] || [ -z "$ADMIN_KEY" ]; then
-  echo "Balansdan xərc çıxmaq üçün LiteLLM master key lazımdır (indiki açar: HTTP $C)."
+# the key must be able to list customers (200) and update them: an update for a customer that does not exist
+# answers 400/404 with a working admin key; 401/403 = not allowed; 000/5xx = no answer, not a pass
+admin_ok() {
+  [ -n "$1" ] || return 1
+  local L U
+  L="$(code -H @<(auth "$1") "$LITELLM_URL/customer/list")"
+  U="$(code -X POST -H @<(auth "$1") -H 'Content-Type: application/json' -d '{"user_id":"__permission_check__","max_budget":1}' "$LITELLM_URL/customer/update")"
+  echo "customer/list HTTP $L, customer/update HTTP $U"
+  [ "$L" = 200 ] && { [ "$U" = 400 ] || [ "$U" = 404 ]; }
+}
+if ! admin_ok "$ADMIN_KEY"; then
+  echo "Balansdan xərc çıxmaq üçün LiteLLM master key lazımdır (indiki açar işləmir)."
   read -rs -p "LiteLLM master key: " ADMIN_KEY; echo
-  C="$(code -X POST -H @<(auth "$ADMIN_KEY") -H 'Content-Type: application/json' -d '{"user_id":"__permission_check__","max_budget":1}' "$LITELLM_URL/customer/update")"
-  { [ "$C" = 401 ] || [ "$C" = 403 ]; } && { red "Bu açar da balans dəyişə bilmir (HTTP $C)"; exit 1; }
+  admin_ok "$ADMIN_KEY" || { red "Bu açar müştəri balanslarını oxuya/dəyişə bilmir"; exit 1; }
 fi
 umask 077
 {
@@ -115,17 +122,7 @@ green "OK"
 TS="$(date +%Y%m%d-%H%M%S)"
 cp -p "$YAML" "$YAML.bak-remotion-$TS"
 cp -p "$NGINX_CONF" "$NGINX_CONF.bak-remotion-$TS"
-# validate with the YAML parser LibreChat itself uses (js-yaml, also rejects duplicate keys); else PyYAML
-check_yaml() {
-  if docker exec -i -w /app "$API_CONTAINER" node -e "require('js-yaml').load(require('fs').readFileSync(0,'utf8'))" < "$1" 2>/tmp/yamlerr; then
-    return 0
-  fi
-  if grep -q "Cannot find module" /tmp/yamlerr && python3 -c "import yaml" 2>/dev/null; then
-    python3 -c "import yaml,sys; yaml.safe_load(open(sys.argv[1]))" "$1" && return 0
-  fi
-  red "librechat.yaml yoxlamadan keçmədi:"; head -5 /tmp/yamlerr
-  return 1
-}
+. "$REPO/deploy/lc-check.sh"
 restore() {
   cat "$YAML.bak-remotion-$TS" > "$YAML"
   cat "$NGINX_CONF.bak-remotion-$TS" > "$NGINX_CONF"
@@ -136,8 +133,8 @@ step "2/5 remotion-mcp qurulur (ilk dəfə 5-10 dəqiqə)"
 docker build -t "$NAME" "$REPO/remotion-mcp"
 NET="$(docker inspect "$API_CONTAINER" --format '{{range $k, $v := .NetworkSettings.Networks}}{{$k}} {{end}}' | awk '{print $1}')"
 docker rm -f "$NAME" >/dev/null 2>&1 || true
-docker run -d --name "$NAME" --network "$NET" --env-file "$ENVF" \
-  --memory "$MEM" --shm-size 1g -v remotion-data:/data/remotion --restart unless-stopped "$NAME" >/dev/null
+docker run -d --init --name "$NAME" --network "$NET" --env-file "$ENVF" \
+  --memory "$MEM" --cpus "${CPUS:-3}" --shm-size 1g -v remotion-data:/data/remotion --restart unless-stopped "$NAME" >/dev/null
 OK=no
 for i in $(seq 1 30); do
   if docker exec "$NAME" node -e "fetch('http://127.0.0.1:3700/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))" 2>/dev/null; then OK=yes; break; fi
@@ -145,7 +142,9 @@ for i in $(seq 1 30); do
 done
 if [ "$OK" != yes ]; then docker logs --tail 40 "$NAME"; red "remotion-mcp başlamadı"; exit 1; fi
 echo "Render yoxlaması (test videosu)..."
-docker exec -u render "$NAME" sh -c 'set -e; d=/tmp/selftest; rm -rf $d; mkdir -p $d/src; ln -s /app/remotion-base/node_modules $d/node_modules
+docker exec -u studio-render "$NAME" env -i PATH=/usr/local/bin:/usr/bin:/bin HOME=/tmp \
+  REMOTION_BROWSER_EXECUTABLE=/app/chrome-wrapper.sh REMOTION_CHROME_REAL="$(docker exec "$NAME" printenv REMOTION_CHROME_REAL)" \
+  sh -c 'set -e; d=/tmp/selftest; rm -rf $d; mkdir -p $d/src; ln -s /app/remotion-base/node_modules $d/node_modules
 cat > $d/src/index.ts <<X
 import {registerRoot} from "remotion"; import {R} from "./Root"; registerRoot(R);
 X
@@ -162,7 +161,7 @@ docker exec "$NAME" rm -rf /tmp/selftest
 green "OK — Remotion serverdə video render edir"
 
 step "3/5 librechat.yaml"
-python3 "$REPO/deploy/lcyaml.py" "$YAML" add-studio "$SECRET" || { restore; exit 1; }
+STUDIO_SECRET="$SECRET" python3 "$REPO/deploy/lcyaml.py" "$YAML" add-studio || { restore; exit 1; }
 check_yaml "$YAML" || { restore; exit 1; }
 green "OK"
 
@@ -213,7 +212,7 @@ if not m:
 ind = m.group(1)
 block = "\n".join(ind + l if l else l for l in [
     "# remotion MCP: rendered videos",
-    "location /remotion/files/ {",
+    "location ^~ /remotion/files/ {",
     "    resolver 127.0.0.11 valid=10s;",
     "    set $remotion_up http://remotion-mcp:3700;",
     "    rewrite ^/remotion(/files/.*)$ $1 break;",
@@ -236,10 +235,20 @@ green "OK"
 
 step "5/5 LibreChat-API yenidən başladılır"
 docker restart "$API_CONTAINER" >/dev/null
+if ! api_alive; then
+  docker logs --tail 30 "$API_CONTAINER" 2>&1 | tail -30
+  red "LibreChat-API yeni konfiqlə açılmadı — köhnə konfiq qaytarılır"
+  restore
+  docker exec "$NGINX_CONTAINER" nginx -s reload || true
+  docker restart "$API_CONTAINER" >/dev/null
+  api_alive && echo "LibreChat köhnə konfiqlə işləyir" || red "LibreChat köhnə konfiqlə də açılmadı: docker logs $API_CONTAINER"
+  exit 1
+fi
+green "LibreChat-API işləyir"
 L=""
 for i in $(seq 1 40); do
   L="$(docker logs --since 3m "$API_CONTAINER" 2>&1 || true)"
-  if printf '%s' "$L" | grep -qi 'studio'; then break; fi
+  if grep -qi 'studio' <<<"$L"; then break; fi
   sleep 2
 done
 printf '%s\n' "$L" | grep -i 'studio' | tail -5 || true

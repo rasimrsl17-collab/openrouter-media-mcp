@@ -14,13 +14,14 @@ const env = (k, d) => (process.env[k] ?? '').trim() || d;
 const URL_ = env('LITELLM_URL', '').replace(/\/+$/, '');
 const ADMIN_KEY = env('LITELLM_ADMIN_KEY', env('LITELLM_CUSTOMER_KEY', ''));
 export const MARKUP = Number(env('COST_MARKUP', '1')) || 1;
-const DIRECT_PER_DAY = Number(env('DIRECT_USD_PER_DAY', '30'));
+const DIRECT_PER_DAY = Number(env('DIRECT_USD_PER_DAY', '30')); // all users together
+const DIRECT_PER_USER_DAY = Number(env('DIRECT_USD_PER_USER_DAY', '10')); // one user
 export const enabled = Boolean(URL_ && ADMIN_KEY) && env('BUDGET_DISABLED', '') !== 'true';
 
 export class CreditError extends Error {}
 
 let LEDGER = '';
-let led = { pending: {}, days: {} };
+let led = { pending: {}, days: {}, userDays: {}, last: {}, ownBudgets: [] };
 export function initBudget(dataDir) {
   LEDGER = path.join(dataDir, 'ledger.json');
   try {
@@ -28,12 +29,15 @@ export function initBudget(dataDir) {
   } catch {}
   led.pending ??= {};
   led.days ??= {};
+  led.userDays ??= {};
+  led.last ??= {}; // uid -> last max_budget update whose answer did not arrive
+  led.ownBudgets ??= []; // budget rows this server created (personal rows)
   setInterval(() => {
     for (const uid of Object.keys(led.pending)) flush(uid);
   }, 60_000).unref();
 }
 const save = () => {
-  fs.writeFileSync(LEDGER + '.tmp', JSON.stringify(led));
+  fs.writeFileSync(LEDGER + '.tmp', JSON.stringify(led), { mode: 0o600 }); // not readable by the render user
   fs.renameSync(LEDGER + '.tmp', LEDGER); // never a half-written ledger
 };
 const r6 = (x) => Math.round(x * 1e6) / 1e6;
@@ -83,6 +87,9 @@ export async function hold(uid, usd, { direct = false } = {}) {
   if (direct && DIRECT_PER_DAY > 0 && (led.days[today()] || 0) + usd > DIRECT_PER_DAY) {
     throw new CreditError('The media service reached its daily safety limit. Try again tomorrow.');
   }
+  if (direct && DIRECT_PER_USER_DAY > 0 && (led.userDays[today()]?.[uid] || 0) + usd > DIRECT_PER_USER_DAY) {
+    throw new CreditError(`Daily media limit for this account reached ($${DIRECT_PER_USER_DAY}). Try again tomorrow.`);
+  }
   holds.set(uid, r6((holds.get(uid) || 0) + usd));
   let done = false;
   const release = () => {
@@ -108,9 +115,13 @@ export async function hold(uid, usd, { direct = false } = {}) {
  * Kept in the ledger until LiteLLM confirms it. */
 export function charge(uid, usd, { direct = false } = {}) {
   if (!usd || Math.abs(usd) < 0.000001) return;
-  if (direct && usd > 0) {
+  if (direct || usd < 0) {
+    // refunds count back (a refunded video does not use up the daily limits)
     const d = today();
-    led.days = { [d]: r6((led.days[d] || 0) + usd) };
+    led.days = { [d]: Math.max(0, r6((led.days[d] || 0) + usd)) };
+    const ud = led.userDays[d] || {};
+    ud[uid] = Math.max(0, r6((ud[uid] || 0) + usd));
+    led.userDays = { [d]: ud };
   }
   if (!enabled) return save();
   led.pending[uid] = r6((led.pending[uid] || 0) + usd);
@@ -144,10 +155,13 @@ async function setMaxBudget(uid, c, newMax) {
       body: JSON.stringify(body),
       signal: AbortSignal.timeout(15_000),
     });
-  if (c.budgetId && (await budgetShareCount(c.budgetId)) > 1) {
-    const row = c.budgetRow || {};
+  const row = c.budgetRow || {};
+  if (row.budget_duration) {
+    console.error(`[credit] ${uid}: budget ${c.budgetId} resets every ${row.budget_duration}; a lowered max_budget stays lowered across resets`);
+  }
+  if (c.budgetId && !led.ownBudgets.includes(c.budgetId) && (await budgetShareCount(c.budgetId)) > 1) {
     const keep = Object.fromEntries(
-      ['budget_duration', 'soft_budget', 'tpm_limit', 'rpm_limit', 'max_parallel_requests', 'model_max_budget', 'budget_reset_at']
+      ['soft_budget', 'tpm_limit', 'rpm_limit', 'max_parallel_requests', 'model_max_budget']
         .filter((k) => row[k] !== null && row[k] !== undefined)
         .map((k) => [k, row[k]]),
     );
@@ -155,6 +169,8 @@ async function setMaxBudget(uid, c, newMax) {
     if (!nb.ok) throw new Error(`LiteLLM /budget/new HTTP ${nb.status}`);
     const budgetId = (await nb.json())?.budget_id;
     if (!budgetId) throw new Error('LiteLLM /budget/new returned no budget_id');
+    led.ownBudgets.push(budgetId);
+    save();
     const up = await post('/customer/update', { user_id: uid, budget_id: budgetId });
     if (!up.ok) throw new Error(`LiteLLM /customer/update (budget_id) HTTP ${up.status}`);
     sharedCache.at = 0; // counts changed
@@ -166,7 +182,6 @@ async function setMaxBudget(uid, c, newMax) {
 }
 
 const queues = new Map();
-const lastTarget = new Map(); // uid -> { from, to, amount } of an update whose answer we did not get
 function flush(uid) {
   const next = (queues.get(uid) || Promise.resolve()).then(async () => {
     let amount = led.pending[uid] || 0;
@@ -174,27 +189,37 @@ function flush(uid) {
     const c = await customer(uid);
     if (!c.found || c.maxBudget === null) return;
     // an earlier update may have been applied although its answer was lost: do not apply it twice
-    const lt = lastTarget.get(uid);
-    if (lt && Math.abs(c.maxBudget - lt.to) < 0.000001 && Math.abs(lt.to - lt.from) > 0.000001) {
-      led.pending[uid] = r6(amount - lt.amount);
-      lastTarget.delete(uid);
+    // an earlier update may have been applied although its answer was lost: do not apply it twice
+    const lt = led.last[uid];
+    if (lt) {
+      delete led.last[uid];
+      if (Math.abs(c.maxBudget - lt.to) < 0.000001 && Math.abs(lt.to - lt.from) > 0.000001) {
+        led.pending[uid] = r6((led.pending[uid] || 0) - lt.amount); // charges added meanwhile are kept
+        if (Math.abs(led.pending[uid]) < 0.000001) delete led.pending[uid];
+      }
       save();
       amount = led.pending[uid] || 0;
       if (Math.abs(amount) < 0.000001) return;
     }
     let newMax = r6(c.maxBudget - amount);
-    if (newMax < 0) {
-      console.error(`[credit] ${uid}: balance would go below 0 by $${(-newMax).toFixed(4)}; set to 0`);
-      newMax = 0;
+    // LiteLLM ignores max_budget 0 (treats it as "not sent"): the lowest is the user's spend, i.e. nothing left
+    const floor = Math.max(r6(c.spend), 0.000001);
+    if (newMax < floor) {
+      if (newMax < 0) console.error(`[credit] ${uid}: owes $${(-newMax).toFixed(4)} more than the balance; balance set to 0 left`);
+      newMax = floor;
     }
-    lastTarget.set(uid, { from: c.maxBudget, to: newMax, amount });
+    led.last[uid] = { from: c.maxBudget, to: newMax, amount };
+    save();
     try {
       await setMaxBudget(uid, c, newMax);
     } catch (err) {
-      if (!/abort|timeout/i.test(String(err?.name) + String(err?.message))) lastTarget.delete(uid); // a clear refusal: nothing applied
+      if (!/abort|timeout/i.test(String(err?.name) + String(err?.message))) {
+        delete led.last[uid]; // a clear refusal: nothing was applied
+        save();
+      }
       throw err;
     }
-    lastTarget.delete(uid);
+    delete led.last[uid];
     led.pending[uid] = r6((led.pending[uid] || 0) - amount);
     if (Math.abs(led.pending[uid]) < 0.000001) delete led.pending[uid];
     save();
@@ -211,6 +236,6 @@ export const pendingFor = (uid) => led.pending[uid] || 0;
 /** One line per paid call in DATA_DIR/usage.jsonl (for checking costs later). */
 export function logUsage(entry) {
   try {
-    fs.appendFileSync(path.join(path.dirname(LEDGER), 'usage.jsonl'), JSON.stringify({ at: new Date().toISOString(), ...entry }) + '\n');
+    fs.appendFileSync(path.join(path.dirname(LEDGER), 'usage.jsonl'), JSON.stringify({ at: new Date().toISOString(), ...entry }) + '\n', { mode: 0o600 });
   } catch {}
 }

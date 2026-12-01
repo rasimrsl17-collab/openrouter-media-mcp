@@ -290,11 +290,14 @@ export function videoTask(uid, dir, args, { localFile, ffmpeg, persist }) {
 }
 
 /** Waits for a submitted video, downloads it and settles its cost. Also used after a restart. */
-export async function pollVideo(job, { uid, dir, orId: id, model: m, duration, est, at }) {
-  const end = (at || Date.now()) + Number(env('VIDEO_MAX_WAIT_SECONDS', '900')) * 1000;
+export async function pollVideo(job, { uid, dir, orId: id, model: m, duration, est, at }, { resumed = false } = {}) {
+  const wait = Number(env('VIDEO_MAX_WAIT_SECONDS', '900')) * 1000;
+  // after a restart the server may have been down for a while: give the video a fresh wait (the provider keeps
+  // it for a day), and always ask at least once
+  const end = resumed && Date.now() - (at || 0) < 24 * 3600_000 ? Date.now() + wait : (at || Date.now()) + wait;
   let st = {};
-  while (Date.now() < end) {
-    await new Promise((r) => setTimeout(r, 5000));
+  for (let first = true; first || Date.now() < end; first = false) {
+    if (!first || !resumed) await new Promise((r) => setTimeout(r, 5000));
     const res = await or(`/videos/${encodeURIComponent(id)}`, { ms: 30_000 }).catch(() => null);
     if (!res?.ok) continue;
     st = await res.json();

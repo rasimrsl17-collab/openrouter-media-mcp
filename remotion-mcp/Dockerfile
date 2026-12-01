@@ -23,8 +23,10 @@ COPY package.json package-lock.json ./
 RUN npm ci --omit=dev --no-audit --no-fund
 COPY server.js worker.mjs budget.js media.js egress.js guide.md chrome-wrapper.sh ./
 
-# the server runs as root only to start each render as the unprivileged "render" user (see server.js)
-RUN useradd -r -m -u 10002 render && mkdir -p /data/remotion && chmod 755 /data/remotion
+# the server runs as root only to start each render as the unprivileged "studio-render" user (see server.js):
+# rendered code cannot read the server's files (ledger, usage, keys in the environment). Other users' projects
+# are kept out by the import checks (webpack jail, tsc file list), not by the user id: all projects share it.
+RUN useradd -r -m -U -u 10002 studio-render && mkdir -p /data/remotion && chmod 755 /data/remotion
 VOLUME /data/remotion
 EXPOSE 3700
 HEALTHCHECK --interval=30s --timeout=5s --start-period=20s CMD node -e "fetch('http://127.0.0.1:3700/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"

@@ -1,9 +1,11 @@
 """Small, structure-aware edits of librechat.yaml that keep the rest of the file as it is (comments, order).
 
   python3 lcyaml.py <file> remove-old           remove the old openrouter-media / studio(3600) servers
-  python3 lcyaml.py <file> add-studio <secret>  add (or replace) mcpServers.studio -> remotion-mcp:3700
+  STUDIO_SECRET=... python3 lcyaml.py <file> add-studio   add (or replace) mcpServers.studio -> remotion-mcp:3700
 
-Only keys directly under the top-level `mcpServers:` and `mcpSettings:` are touched.
+Only keys directly under the top-level `mcpServers:` and `mcpSettings:` are touched. A key left without
+content is removed (an empty `mcpServers:` or `allowedDomains:` would be read as null, which LibreChat's
+config check refuses and then LibreChat does not start).
 """
 
 import re
@@ -101,6 +103,27 @@ def add_to_list(lines, key, value):
     return True
 
 
+def has_content(lines, s, e):
+    return any(l.strip() and not l.lstrip().startswith("#") for l in lines[s + 1:e])
+
+
+def prune(lines):
+    """Removes keys that were emptied: mcpSettings lists, then mcpSettings / mcpServers themselves."""
+    sec = top_section(lines, "mcpSettings")
+    if sec:
+        for key in ("allowedAddresses", "allowedDomains"):
+            sec = top_section(lines, "mcpSettings")
+            b = child_block(lines, *sec, key)
+            if b and not has_content(lines, *b):
+                del lines[b[0]:b[1]]
+                print(f"boş qalan mcpSettings.{key} silindi")
+    for name in ("mcpSettings", "mcpServers"):
+        sec = top_section(lines, name)
+        if sec and not has_content(lines, *sec):
+            del lines[sec[0]:sec[1]]
+            print(f"boş qalan {name} silindi")
+
+
 def main():
     path, action = sys.argv[1], sys.argv[2]
     lines = open(path, encoding="utf-8").read().split("\n")
@@ -108,8 +131,12 @@ def main():
         drop_server(lines, "openrouter-media")
         drop_server(lines, "studio", only_if="studio-mcp:3600")
         clean_settings(lines, keep_new=True)
+        prune(lines)
     elif action == "add-studio":
-        secret = sys.argv[3]
+        import os
+        secret = os.environ.get("STUDIO_SECRET") or (sys.argv[3] if len(sys.argv) > 3 else "")
+        if not re.fullmatch(r"[A-Za-z0-9_\-]{16,200}", secret):
+            sys.exit("XƏTA: STUDIO_SECRET boşdur və ya yanlışdır")
         drop_server(lines, "openrouter-media")
         drop_server(lines, "studio")
         drop_server(lines, "remotion")
@@ -146,6 +173,7 @@ def main():
                 lines[sec[0] + 1:sec[0] + 1] = [f"{ind2}allowedAddresses:", f'{ind2}  - "remotion-mcp:3700"']
                 print("mcpSettings.allowedAddresses yaradıldı")
             add_to_list(lines, "allowedDomains", "remotion-mcp")
+        prune(lines)
     else:
         sys.exit("unknown action")
     with open(path, "r+", encoding="utf-8") as f:

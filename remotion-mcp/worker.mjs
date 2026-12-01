@@ -8,6 +8,12 @@ import path from 'node:path';
 import { createRequire } from 'node:module';
 import { promisify } from 'node:util';
 
+import { installSocketGuard } from './egress.js';
+
+// Remotion downloads the video's media in this process (assets, <OffthreadVideo>, its /proxy endpoint that the
+// page can call): no connection from here may reach an internal address
+installSocketGuard();
+
 const job = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
 const base = process.env.REMOTION_BASE || path.join(path.dirname(new URL(import.meta.url).pathname), 'remotion-base');
 const require = createRequire(path.join(base, 'package.json'));
@@ -20,9 +26,11 @@ const logs = [];
 const bundleDir = path.join(job.project, '.bundle');
 const done = (r) => {
   fs.writeFileSync(job.result, JSON.stringify(r));
-  try {
-    fs.rmSync(bundleDir, { recursive: true, force: true }); // ~20 MB per job otherwise
-  } catch {}
+  for (const d of [bundleDir, process.env.TMPDIR]) {
+    try {
+      if (d && d.startsWith(job.project)) fs.rmSync(d, { recursive: true, force: true }); // bundle ~20 MB, temp files
+    } catch {}
+  }
   process.exit(0);
 };
 
@@ -35,21 +43,40 @@ function short(err) {
     .slice(0, 4000);
 }
 
+/** TypeScript errors of the project. tsc also lists every file it read: if one is outside the project and the
+ * shared packages (a trick to make tsc print another file's content in an error), only that is reported. */
 async function typeErrors() {
+  let out;
   try {
-    await promisify(execFile)(process.execPath, [require.resolve('typescript/bin/tsc'), '--noEmit', '-p', job.project], {
+    const r = await promisify(execFile)(process.execPath, [require.resolve('typescript/bin/tsc'), '--noEmit', '--listFiles', '-p', job.project], {
       timeout: 120000,
-      maxBuffer: 4 << 20,
+      maxBuffer: 16 << 20,
     });
-    return [];
+    out = String(r.stdout || '') + String(r.stderr || '');
   } catch (err) {
-    const out = String(err.stdout || '') + String(err.stderr || '');
-    return out
+    out = String(err.stdout || '') + String(err.stderr || '');
+  }
+  const okRoots = [fs.realpathSync(job.project) + path.sep, fs.realpathSync(path.join(base, 'node_modules')) + path.sep];
+  const outside = out
+    .split('\n')
+    .filter((l) => l.startsWith('/'))
+    .map((l) => {
+      try {
+        return fs.realpathSync(l.trim());
+      } catch {
+        return l.trim();
+      }
+    })
+    .filter((f) => !okRoots.some((r) => f.startsWith(r)));
+  if (outside.length) return { outside: true, errors: ['A file outside the project was imported; remove that import.'] };
+  return {
+    outside: false,
+    errors: out
       .split('\n')
       .filter((l) => l.includes('error TS'))
       .map((l) => l.replace(job.project + '/', ''))
-      .slice(0, 30);
-  }
+      .slice(0, 30),
+  };
 }
 
 /** Relative/absolute module paths in the sources that point outside the project (also catches type-only
@@ -133,8 +160,9 @@ try {
   }
 
   if (job.mode === 'check') {
-    const tsErrors = await typeErrors();
-    done({ ok: problems.length === 0, compositions: list, problems, type_errors: tsErrors, browser_log: logs.slice(-10) });
+    const ts = await typeErrors();
+    if (ts.outside) done({ ok: false, stage: 'imports', error: ts.errors[0] });
+    done({ ok: problems.length === 0, compositions: list, problems, type_errors: ts.errors, browser_log: logs.slice(-10) });
   }
 
   if (!job.composition) done({ ok: false, error: 'composition is required', compositions: list });

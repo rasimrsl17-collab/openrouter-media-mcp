@@ -29,9 +29,8 @@ green "OK"
 
 step "2/4 librechat.yaml"
 python3 "$(dirname "$0")/lcyaml.py" "$YAML" remove-old || { restore; exit 1; }
-if docker exec -i -w /app "$API_CONTAINER" node -e "require('js-yaml').load(require('fs').readFileSync(0,'utf8'))" < "$YAML" 2>/tmp/yamlerr; then :
-elif grep -q "Cannot find module" /tmp/yamlerr && python3 -c "import yaml" 2>/dev/null && python3 -c "import yaml,sys; yaml.safe_load(open(sys.argv[1]))" "$YAML"; then :
-else red "librechat.yaml yoxlamadan keçmədi:"; head -5 /tmp/yamlerr; restore; exit 1; fi
+. "$(dirname "$0")/lc-check.sh"
+check_yaml "$YAML" || { restore; exit 1; }
 green "OK"
 
 step "3/4 nginx"
@@ -62,6 +61,14 @@ green "OK"
 
 step "4/4 LibreChat-API yenidən başladılır"
 docker restart "$API_CONTAINER" >/dev/null
-sleep 5
+if ! api_alive; then
+  docker logs --tail 30 "$API_CONTAINER" 2>&1 | tail -30
+  red "LibreChat-API yeni konfiqlə açılmadı — köhnə konfiq qaytarılır"
+  restore
+  docker exec "$NGINX_CONTAINER" nginx -s reload || true
+  docker restart "$API_CONTAINER" >/dev/null
+  exit 1
+fi
+green "LibreChat-API işləyir"
 green "Köhnə MCP-lər silindi. İndi yeni MCP-ni quraşdır: bash $LC_DIR/openrouter-media-mcp/deploy/install-remotion-mcp.sh"
 echo "Geri qaytarmaq (yalnız fayllar): cat $YAML.bak-remove-$TS > $YAML && cat $NGINX_CONF.bak-remove-$TS > $NGINX_CONF && docker exec $NGINX_CONTAINER nginx -s reload && docker restart $API_CONTAINER"
