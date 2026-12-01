@@ -32,6 +32,14 @@ or.post('/videos', (req, res) => {
 });
 or.get('/videos/:id', (req, res) => res.json(Date.now() - videos.get(req.params.id) > 6000 ? { id: req.params.id, status: 'completed', usage: { cost: 0.4 } } : { id: req.params.id, status: 'in_progress' }));
 or.get('/videos/:id/content', (_q, res) => res.type('video/mp4').send(MP4));
+or.post('/chat/completions', (req, res) => {
+  seen.push({ api: 'or', path: '/chat/completions', body: req.body });
+  res.type('text/event-stream');
+  const b64 = MP3.toString('base64');
+  res.write(`data: ${JSON.stringify({ choices: [{ delta: { audio: { data: b64 } } }] })}\n\n`);
+  res.write(`data: ${JSON.stringify({ choices: [], usage: { cost: 0.05 } })}\n\n`);
+  res.end('data: [DONE]\n\n');
+});
 or.get('/models', (_q, res) => res.json({ data: [{ id: 'elevenlabs/eleven-v4-turbo', supported_voices: ['George', 'Rachel'] }] }));
 or.post('/audio/speech', (req, res) => {
   seen.push({ api: 'or', path: '/audio/speech', body: req.body });

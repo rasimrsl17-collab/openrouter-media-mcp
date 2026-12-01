@@ -23,6 +23,9 @@ export const MUSIC_LITELLM = list('MUSIC_MODELS_LITELLM', 'lyria-3-pro-preview,l
 export const VIDEO_MODELS = list('VIDEO_MODELS', env('ALLOWED_VIDEO_MODELS', ''));
 export const TTS_MODELS = list('TTS_MODELS', env('ALLOWED_TTS_MODELS', 'elevenlabs/eleven-v4-turbo'));
 const DEFAULT_VOICE = env('DEFAULT_TTS_VOICE', '');
+const MUSIC_VIA = env('MUSIC_VIA', 'litellm');
+// LiteLLM model name -> OpenRouter id, for MUSIC_VIA=direct
+const MUSIC_OPENROUTER_ID = (m) => (m.includes('/') ? m : `google/${m}`);
 const RESOLUTIONS = list('ALLOWED_VIDEO_RESOLUTIONS', '480p,720p');
 const MAX_CLIP = Number(env('MAX_CLIP_SECONDS', '10'));
 const EST = {
@@ -128,13 +131,14 @@ export async function generateImage(uid, dir, { prompt, aspect_ratio, model, ref
 export async function generateMusic(uid, dir, { prompt, model }) {
   const m = model || MUSIC_LITELLM[0];
   if (!MUSIC_LITELLM.includes(m)) throw new MediaError(`Unknown music model ${m}. Use one of: ${MUSIC_LITELLM.join(', ')}`);
-  const release = await hold(uid, EST.music * MARKUP);
+  // MUSIC_VIA=direct: if the LiteLLM check showed music is not billed by LiteLLM, go direct and charge here
+  const direct = MUSIC_VIA === 'direct';
+  const release = await hold(uid, EST.music * MARKUP, { direct });
   try {
-    const res = await lite(
-      '/v1/chat/completions',
-      { model: m, user: uid, stream: true, stream_options: { include_usage: true }, modalities: ['text', 'audio'], audio: { format: 'mp3' }, messages: [{ role: 'user', content: prompt }] },
-      300_000,
-    );
+    const body = { stream: true, stream_options: { include_usage: true }, modalities: ['text', 'audio'], audio: { format: 'mp3' }, messages: [{ role: 'user', content: prompt }] };
+    const res = direct
+      ? await or('/chat/completions', { method: 'POST', body: { ...body, model: MUSIC_OPENROUTER_ID(m), usage: { include: true }, user: uid }, ms: 300_000 })
+      : await lite('/v1/chat/completions', { ...body, model: m, user: uid }, 300_000);
     if (!res.ok) throw new MediaError(`Music failed (${m}): ${await errorText(res)}`);
     let buf = '';
     const parts = [];
@@ -159,8 +163,9 @@ export async function generateMusic(uid, dir, { prompt, model }) {
     }
     const b64 = parts.join('').replace(/\s/g, '');
     if (!b64) throw new MediaError(`Music failed (${m}): no audio in the answer`);
-    if (MARKUP > 1) charge(uid, (cost ?? EST.music) * (MARKUP - 1));
-    logUsage({ uid, kind: 'music', model: m, via: 'litellm', cost, charged: cost === null ? null : cost * MARKUP });
+    if (direct) charge(uid, (cost ?? EST.music) * MARKUP, { direct: true });
+    else if (MARKUP > 1) charge(uid, (cost ?? EST.music) * (MARKUP - 1));
+    logUsage({ uid, kind: 'music', model: m, via: direct ? 'openrouter' : 'litellm', cost, charged: (cost ?? EST.music) * MARKUP });
     return { file: save(dir, Buffer.from(b64, 'base64'), 'audio/mpeg', 'music'), model: m, cost_usd: cost === null ? null : +(cost * MARKUP).toFixed(4) };
   } finally {
     release();

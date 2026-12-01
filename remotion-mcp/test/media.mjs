@@ -151,6 +151,26 @@ ok('not enough credit -> refused; free plan -> refused');
   ok('an AI video cannot be cancelled once sent');
 }
 
+// MUSIC_VIA=direct: music goes to OpenRouter and the MCP charges it (cost x markup)
+{
+  srv.kill();
+  env.MUSIC_VIA = 'direct';
+  await startServer();
+  c = await conn('user-1');
+  const b0 = maxOf('user-1');
+  const m2 = J(await call(c, 'generate_music', { prompt: 'calm piano, instrumental' }));
+  assert.equal(m2.ok, true, JSON.stringify(m2));
+  const sb = seen.findLast((x) => x.path === '/chat/completions' && x.api === 'or').body;
+  assert.equal(sb.model, 'google/lyria-3-pro-preview');
+  await settle();
+  assert.ok(Math.abs(b0 - maxOf('user-1') - 0.075) < 1e-6, String(b0 - maxOf('user-1')));
+  ok('MUSIC_VIA=direct: music from OpenRouter, 0.05 x 1.5 = 0.075 charged by the MCP');
+  srv.kill();
+  delete env.MUSIC_VIA;
+  await startServer();
+  c = await conn('user-1');
+}
+
 // a customer on a shared budget row gets its own row; the others on that row are not charged
 {
   const ca = await conn('tier-a');

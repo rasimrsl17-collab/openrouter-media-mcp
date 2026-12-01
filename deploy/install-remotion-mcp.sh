@@ -86,6 +86,7 @@ umask 077
   echo "IMAGE_MODELS_LITELLM=$(pick IMAGE_MODELS_LITELLM '' 'recraft-v4.1-flash-v2,flux.2-klein-4b,seedream-5-0-flash')"
   echo "IMAGE_MODELS_DIRECT=$(pick IMAGE_MODELS_DIRECT '' 'black-forest-labs/flux-3-image-klein')"
   echo "MUSIC_MODELS_LITELLM=$(pick MUSIC_MODELS_LITELLM '' 'lyria-3-pro-preview,lyria-3-clip-preview')"
+  echo "MUSIC_VIA=$(pick MUSIC_VIA '' litellm)"
   echo "VIDEO_MODELS=$(pick VIDEO_MODELS ALLOWED_VIDEO_MODELS)"
   echo "TTS_MODELS=$(pick TTS_MODELS '' 'elevenlabs/eleven-v4-turbo')"
   echo "DEFAULT_TTS_VOICE=$(cur_val DEFAULT_TTS_VOICE)"
