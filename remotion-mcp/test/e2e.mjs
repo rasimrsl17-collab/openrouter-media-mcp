@@ -176,6 +176,7 @@ ok('import of a file outside the project is blocked');
 const inner = process.env.PRIVATE_URL;
 if (inner) {
   await call(c, 'write_files', { project_id: pid, files: [
+    { path: 'src/Leak.ts', content: 'export default 1;\n' },
     { path: 'src/index.ts', content: "import {registerRoot} from 'remotion';\nimport {RemotionRoot} from './Root';\nregisterRoot(RemotionRoot);\n" },
     { path: 'src/Root.tsx', content: `import {Composition} from 'remotion';\nimport {Probe} from './Probe';\nexport const RemotionRoot = () => <Composition id="Main" component={Probe} width={540} height={960} fps={30} durationInFrames={30} />;\n` },
     { path: 'src/Probe.tsx', content: `import {useEffect, useState} from 'react';
