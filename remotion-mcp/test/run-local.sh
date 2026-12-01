@@ -9,6 +9,6 @@ mkdir -p /tmp/rm-assets
 (cd /tmp/rm-assets && python3 -m http.server 8766 >/dev/null 2>&1 &)
 rm -rf /tmp/rm-data
 env -u HTTP_PROXY -u HTTPS_PROXY -u http_proxy -u https_proxy PORT=3711 MCP_SHARED_SECRET=testsecret DATA_DIR=/tmp/rm-data \
-  PUBLIC_BASE_URL=http://127.0.0.1:3711 REMOTION_BROWSER_EXECUTABLE="${REMOTION_BROWSER_EXECUTABLE:-}" node server.js > /tmp/rm-server.log 2>&1 &
+  PUBLIC_BASE_URL=http://127.0.0.1:3711 MEDIA_INFO_ALLOW_HOSTS=127.0.0.1:8766 REMOTION_BROWSER_EXECUTABLE="${REMOTION_BROWSER_EXECUTABLE:-}" node server.js > /tmp/rm-server.log 2>&1 &
 sleep 2
 env -u HTTP_PROXY -u HTTPS_PROXY -u http_proxy -u https_proxy node test/e2e.mjs

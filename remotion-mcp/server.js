@@ -2,7 +2,7 @@
 // Transport: streamable HTTP at POST /mcp. Auth: X-API-Key (shared secret) + X-User-ID (LibreChat user).
 // Each user has private projects under DATA_DIR; rendered files are served at /files/<user-hash>/...
 
-import { execFile, spawn } from 'node:child_process';
+import { execFile, execFileSync, spawn } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -15,6 +15,7 @@ import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/
 import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
 import { CreditError, available, initBudget, pendingFor } from './budget.js';
 import * as media from './media.js';
+import { publicAddress, startEgressProxy } from './egress.js';
 
 const HERE = path.dirname(new URL(import.meta.url).pathname);
 const env = (k, d) => (process.env[k] ?? '').trim() || d;
@@ -34,11 +35,36 @@ const WAIT_MAX = 240;
 const GUIDE = fs.readFileSync(path.join(HERE, 'guide.md'), 'utf8');
 const RETENTION_DAYS = Number(env('RETENTION_DAYS', '14'));
 const MAX_PROJECTS = Number(env('MAX_PROJECTS_PER_USER', '30'));
+const EGRESS_PORT = Number(env('EGRESS_PORT', '3701'));
+const MEDIA_ALLOW_HOSTS = env('MEDIA_INFO_ALLOW_HOSTS', '').split(',').filter(Boolean); // tests only, e.g. 127.0.0.1:8766
 // the render worker gets no secrets (it bundles and runs agent-written code)
 const WORKER_ENV = Object.fromEntries(
   Object.entries(process.env).filter(([k]) => !/KEY|SECRET|TOKEN|PASSWORD|LITELLM|OPENROUTER/i.test(k)),
 );
 WORKER_ENV.REMOTION_BASE = BASE;
+WORKER_ENV.EGRESS_PORT = String(EGRESS_PORT);
+// when the server runs as root, the worker and Chrome run as a separate user without access to the server's
+// environment (/proc/1/environ) or files other than the project they render
+let RENDER_IDS = null;
+if (typeof process.getuid === 'function' && process.getuid() === 0) {
+  try {
+    const name = env('RENDER_USER', 'render');
+    RENDER_IDS = { uid: Number(execFileSync('id', ['-u', name]).toString()), gid: Number(execFileSync('id', ['-g', name]).toString()) };
+    WORKER_ENV.HOME = `/tmp/render-home`;
+    fs.mkdirSync(WORKER_ENV.HOME, { recursive: true });
+    fs.chownSync(WORKER_ENV.HOME, RENDER_IDS.uid, RENDER_IDS.gid);
+  } catch {
+    console.error('[render] no render user: worker runs as the server user');
+  }
+}
+function giveToRender(p) {
+  if (!RENDER_IDS) return;
+  const walk = (x) => {
+    fs.chownSync(x, RENDER_IDS.uid, RENDER_IDS.gid);
+    if (fs.lstatSync(x).isDirectory()) for (const n of fs.readdirSync(x)) if (n !== 'node_modules') walk(path.join(x, n));
+  };
+  walk(p);
+}
 
 if (!SECRET) {
   console.error('MCP_SHARED_SECRET is required');
@@ -46,6 +72,8 @@ if (!SECRET) {
 }
 fs.mkdirSync(DATA_DIR, { recursive: true });
 initBudget(DATA_DIR);
+// Chrome (through chrome-wrapper.sh) sends the video code's traffic here; internal addresses are refused
+startEgressProxy(EGRESS_PORT);
 const FFMPEG = { bin: process.execPath, args: [path.join(BASE, 'node_modules/@remotion/cli/remotion-cli.js'), 'ffmpeg'], cwd: BASE };
 
 // ---------------------------------------------------------------- users, projects, files
@@ -53,7 +81,11 @@ const FFMPEG = { bin: process.execPath, args: [path.join(BASE, 'node_modules/@re
 const userHash = (uid) => crypto.createHmac('sha256', SECRET).update(uid).digest('hex').slice(0, 24);
 function userDir(uid) {
   const d = path.join(DATA_DIR, 'users', userHash(uid));
-  fs.mkdirSync(d, { recursive: true });
+  if (!fs.existsSync(path.join(d, 'projects'))) {
+    fs.mkdirSync(path.join(d, 'projects'), { recursive: true });
+    // others (the render user) may pass through but not list
+    for (const x of [path.join(DATA_DIR, 'users'), d, path.join(d, 'projects')]) fs.chmodSync(x, 0o711);
+  }
   return d;
 }
 const fileUrl = (uid, abs) =>
@@ -219,6 +251,7 @@ function runInner(job) {
       cwd: job.spec.project,
       stdio: ['ignore', 'ignore', 'pipe'],
       detached: true,
+      ...(RENDER_IDS || {}),
       env: WORKER_ENV,
     });
     job.child = child;
@@ -267,10 +300,33 @@ function startJob(uid, dir, spec, finish, timeout = RENDER_TIMEOUT) {
   return job;
 }
 
-function startMediaJob(uid, label, task, finish) {
+// submitted AI videos are kept on disk until they finish, so a restart does not lose them (they are paid)
+const VIDEOS = path.join(DATA_DIR, 'videos.json');
+const videoStore = {
+  read() {
+    try {
+      return JSON.parse(fs.readFileSync(VIDEOS, 'utf8'));
+    } catch {
+      return [];
+    }
+  },
+  write(list) {
+    fs.writeFileSync(VIDEOS + '.tmp', JSON.stringify(list));
+    fs.renameSync(VIDEOS + '.tmp', VIDEOS);
+  },
+  add(rec) {
+    this.write([...this.read().filter((r) => r.jobId !== rec.jobId), rec]);
+  },
+  remove(rec) {
+    this.write(this.read().filter((r) => r.jobId !== rec.jobId));
+  },
+};
+const videoResult = (uid) => (r) => (r.ok ? { ok: true, url: fileUrl(uid, r.file), model: r.model, seconds: r.seconds, cost_usd: r.cost_usd } : r);
+
+function startMediaJob(uid, label, task, finish, id) {
   const mine = [...jobs.values()].filter((j) => j.uid === uid && j.media && (j.state === 'queued' || j.state === 'running'));
-  if (mine.length >= 3) throw new UserError(`You already have ${mine.length} media jobs running. Wait for them with job_status.`);
-  const job = { id: crypto.randomBytes(6).toString('hex'), uid, media: true, spec: { mode: label }, state: 'running', created: Date.now(), started: Date.now() };
+  if (!id && mine.length >= 3) throw new UserError(`You already have ${mine.length} media jobs running. Wait for them with job_status.`);
+  const job = { id: id || crypto.randomBytes(6).toString('hex'), uid, media: true, spec: { mode: label }, state: 'running', created: Date.now(), started: Date.now() };
   jobs.set(job.id, job);
   task(job)
     .then((r) => finish(r))
@@ -314,11 +370,35 @@ function cleanup() {
   if (!fs.existsSync(root)) return;
   let removed = 0;
   for (const u of fs.readdirSync(root)) {
+    // media files still named in a kept project's code stay (and count as used)
+    const used = new Set();
+    const pr = path.join(root, u, 'projects');
+    const scan = (d) => {
+      for (const e of fs.readdirSync(d, { withFileTypes: true })) {
+        const p = path.join(d, e.name);
+        if (e.isDirectory()) scan(p);
+        else for (const m of fs.readFileSync(p, 'utf8').matchAll(/\/media\/([A-Za-z0-9._-]+)/g)) used.add(m[1]);
+      }
+    };
+    if (fs.existsSync(pr)) {
+      for (const id of fs.readdirSync(pr)) {
+        try {
+          if (fs.statSync(path.join(pr, id)).mtimeMs >= cutoff && fs.existsSync(path.join(pr, id, 'src'))) scan(path.join(pr, id, 'src'));
+        } catch {}
+      }
+    }
     for (const sub of ['projects', 'media']) {
       const d = path.join(root, u, sub);
       if (!fs.existsSync(d)) continue;
       for (const name of fs.readdirSync(d)) {
         const p = path.join(d, name);
+        if (sub === 'media' && used.has(name)) {
+          const now = new Date();
+          try {
+            fs.utimesSync(p, now, now);
+          } catch {}
+          continue;
+        }
         try {
           if (fs.statSync(p).mtimeMs < cutoff && ![...jobs.values()].some((j) => (j.state === 'running' || j.state === 'queued') && j.dir === p)) {
             fs.rmSync(p, { recursive: true, force: true });
@@ -330,7 +410,7 @@ function cleanup() {
   }
   if (removed) console.log(`[cleanup] removed ${removed} old projects/files (older than ${RETENTION_DAYS} days)`);
 }
-setTimeout(cleanup, 60_000).unref();
+setTimeout(cleanup, Number(env('CLEANUP_DELAY_MS', '60000'))).unref();
 setInterval(cleanup, 6 * 3600_000).unref();
 
 // drop finished jobs after a day
@@ -373,6 +453,7 @@ const tools = {
         }
       }
       writeSkeleton(dir, { width: a.width, height: a.height, fps: a.fps, seconds: a.duration_seconds });
+      giveToRender(dir);
       return {
         project_id: id,
         files: { 'src/index.ts': fs.readFileSync(path.join(dir, 'src/index.ts'), 'utf8'), 'src/Root.tsx': fs.readFileSync(path.join(dir, 'src/Root.tsx'), 'utf8') },
@@ -577,8 +658,8 @@ const tools = {
       const job = startMediaJob(
         uid,
         'video',
-        media.videoTask(uid, mediaDir(uid), a, { localFile: (u) => localFile(uid, u), ffmpeg: FFMPEG }),
-        (r) => (r.ok ? { ok: true, url: fileUrl(uid, r.file), model: r.model, seconds: r.seconds, cost_usd: r.cost_usd } : r),
+        media.videoTask(uid, mediaDir(uid), a, { localFile: (u) => localFile(uid, u), ffmpeg: FFMPEG, persist: videoStore }),
+        videoResult(uid),
       );
       return waitFor(job, a.wait_seconds, signal);
     },
@@ -598,6 +679,13 @@ const tools = {
     schema: z.object({ url: z.string().url() }),
     run: async (a) => {
       if (!/^https?:\/\//.test(a.url)) throw new UserError('url must be http(s)');
+      if (!MEDIA_ALLOW_HOSTS.includes(new URL(a.url).host)) {
+        try {
+          await publicAddress(new URL(a.url).hostname);
+        } catch (err) {
+          throw new UserError(`Not allowed: ${err.message}`);
+        }
+      }
       const { stdout } = await promisify(execFile)(
         process.execPath,
         [path.join(BASE, 'node_modules/@remotion/cli/remotion-cli.js'), 'ffprobe', '-v', 'error', '-show_entries',
@@ -714,5 +802,24 @@ app.post('/mcp', async (req, res) => {
 const notAllowed = (_req, res) => res.status(405).set('Allow', 'POST').send('Method Not Allowed');
 app.get('/mcp', notAllowed);
 app.delete('/mcp', notAllowed);
+
+// finish AI videos that were running when the server stopped (same job ids, so job_status keeps working)
+for (const rec of videoStore.read()) {
+  startMediaJob(
+    rec.uid,
+    'video',
+    async (job) => {
+      job.stage = 'resumed after a restart';
+      try {
+        return await media.pollVideo(job, rec);
+      } finally {
+        videoStore.remove(rec);
+      }
+    },
+    videoResult(rec.uid),
+    rec.jobId,
+  );
+  console.log(`[video] resumed ${rec.jobId} for ${rec.uid}`);
+}
 
 app.listen(PORT, () => console.log(`studio MCP (Remotion) listening on :${PORT}`));

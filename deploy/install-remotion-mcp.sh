@@ -58,20 +58,21 @@ LITELLM_URL="${LITELLM_URL%/}"
 
 step "1/5 LiteLLM yoxlanılır"
 code() { curl -s -o /dev/null -w '%{http_code}' -m 10 "$@" || true; }
+auth() { printf 'Authorization: Bearer %s\n' "$1"; } # keys go in through a pipe, not the process list
 [ "$(code "$LITELLM_URL/health/liveliness")" = 200 ] || { red "LiteLLM-ə qoşulmaq olmur: $LITELLM_URL"; exit 1; }
-C="$(code -H "Authorization: Bearer $MEDIA_KEY" "$LITELLM_URL/v1/models")"
+C="$(code -H @<(auth "$MEDIA_KEY") "$LITELLM_URL/v1/models")"
 if [ "$C" != 200 ]; then
   echo "Saxlanmış LiteLLM media açarı işləmir (HTTP $C) — litellm-add-media.sh yeni açar verib."
   read -rs -p "Yeni LiteLLM media açarı: " MEDIA_KEY; echo
-  C="$(code -H "Authorization: Bearer $MEDIA_KEY" "$LITELLM_URL/v1/models")"
+  C="$(code -H @<(auth "$MEDIA_KEY") "$LITELLM_URL/v1/models")"
   [ "$C" = 200 ] || { red "LiteLLM media açarı işləmir (HTTP $C)"; exit 1; }
 fi
 # a customer update for a user that does not exist: 400/404 = key may update customers, 401/403 = it may not
-C="$(code -X POST -H "Authorization: Bearer $ADMIN_KEY" -H 'Content-Type: application/json' -d '{"user_id":"__permission_check__","max_budget":1}' "$LITELLM_URL/customer/update")"
+C="$(code -X POST -H @<(auth "$ADMIN_KEY") -H 'Content-Type: application/json' -d '{"user_id":"__permission_check__","max_budget":1}' "$LITELLM_URL/customer/update")"
 if [ "$C" = 401 ] || [ "$C" = 403 ] || [ -z "$ADMIN_KEY" ]; then
   echo "Balansdan xərc çıxmaq üçün LiteLLM master key lazımdır (indiki açar: HTTP $C)."
   read -rs -p "LiteLLM master key: " ADMIN_KEY; echo
-  C="$(code -X POST -H "Authorization: Bearer $ADMIN_KEY" -H 'Content-Type: application/json' -d '{"user_id":"__permission_check__","max_budget":1}' "$LITELLM_URL/customer/update")"
+  C="$(code -X POST -H @<(auth "$ADMIN_KEY") -H 'Content-Type: application/json' -d '{"user_id":"__permission_check__","max_budget":1}' "$LITELLM_URL/customer/update")"
   { [ "$C" = 401 ] || [ "$C" = 403 ]; } && { red "Bu açar da balans dəyişə bilmir (HTTP $C)"; exit 1; }
 fi
 umask 077
@@ -113,6 +114,17 @@ green "OK"
 TS="$(date +%Y%m%d-%H%M%S)"
 cp -p "$YAML" "$YAML.bak-remotion-$TS"
 cp -p "$NGINX_CONF" "$NGINX_CONF.bak-remotion-$TS"
+# validate with the YAML parser LibreChat itself uses (js-yaml, also rejects duplicate keys); else PyYAML
+check_yaml() {
+  if docker exec -i -w /app "$API_CONTAINER" node -e "require('js-yaml').load(require('fs').readFileSync(0,'utf8'))" < "$1" 2>/tmp/yamlerr; then
+    return 0
+  fi
+  if grep -q "Cannot find module" /tmp/yamlerr && python3 -c "import yaml" 2>/dev/null; then
+    python3 -c "import yaml,sys; yaml.safe_load(open(sys.argv[1]))" "$1" && return 0
+  fi
+  red "librechat.yaml yoxlamadan keçmədi:"; head -5 /tmp/yamlerr
+  return 1
+}
 restore() {
   cat "$YAML.bak-remotion-$TS" > "$YAML"
   cat "$NGINX_CONF.bak-remotion-$TS" > "$NGINX_CONF"
@@ -132,7 +144,7 @@ for i in $(seq 1 30); do
 done
 if [ "$OK" != yes ]; then docker logs --tail 40 "$NAME"; red "remotion-mcp başlamadı"; exit 1; fi
 echo "Render yoxlaması (test videosu)..."
-docker exec "$NAME" sh -c 'set -e; d=/tmp/selftest; rm -rf $d; mkdir -p $d/src; ln -s /app/remotion-base/node_modules $d/node_modules
+docker exec -u render "$NAME" sh -c 'set -e; d=/tmp/selftest; rm -rf $d; mkdir -p $d/src; ln -s /app/remotion-base/node_modules $d/node_modules
 cat > $d/src/index.ts <<X
 import {registerRoot} from "remotion"; import {R} from "./Root"; registerRoot(R);
 X
@@ -149,64 +161,8 @@ docker exec "$NAME" rm -rf /tmp/selftest
 green "OK — Remotion serverdə video render edir"
 
 step "3/5 librechat.yaml"
-python3 - "$YAML" "$SECRET" <<'PY'
-import re, sys
-path, secret = sys.argv[1], sys.argv[2]
-text = open(path, encoding="utf-8").read()
-lines = text.split("\n")
-
-def drop_block(name):
-    global lines
-    s = next((i for i, l in enumerate(lines) if re.match(rf"^  {re.escape(name)}:\s*$", l)), None)
-    if s is None:
-        return
-    e = s + 1
-    while e < len(lines) and (lines[e].startswith("    ") or not lines[e].strip()):
-        e += 1
-    del lines[s:e]
-    print(f"mcpServers.{name} silindi")
-
-for n in ("openrouter-media", "studio", "remotion"):
-    drop_block(n)
-lines = [l for l in lines if not re.match(r'^\s+- "?(openrouter-media:3400|studio-mcp:3600|revideo-render:\d+)"?\s*$', l)]
-
-idx = [i for i, l in enumerate(lines) if re.match(r"^mcpServers:\s*(#.*)?$", l)]
-if not idx:
-    lines += ["", "mcpServers:"]
-    idx = [len(lines) - 1]
-lines[idx[0] + 1: idx[0] + 1] = [
-    "  studio:",
-    "    type: streamable-http",
-    "    url: http://remotion-mcp:3700/mcp",
-    "    headers:",
-    f'      X-API-Key: "{secret}"',
-    # a user placeholder under headers blocks startup tool discovery; requestHeaders are sent per user
-    "    requestHeaders:",
-    '      X-User-ID: "{{LIBRECHAT_USER_ID}}"',
-    "    timeout: 300000",
-    "    initTimeout: 30000",
-    "    serverInstructions: true",
-    "    requiresOAuth: false",
-    "    chatMenu: false",
-]
-text = "\n".join(lines)
-al = [i for i, l in enumerate(lines) if re.match(r"^\s+allowedAddresses:\s*$", l)]
-if al:
-    if '"remotion-mcp:3700"' not in text:
-        ind = re.match(r"^(\s*)", lines[al[0] + 1]).group(1) if al[0] + 1 < len(lines) and lines[al[0] + 1].strip().startswith("-") else "    "
-        lines.insert(al[0] + 1, f'{ind}- "remotion-mcp:3700"')
-else:
-    ms = [i for i, l in enumerate(lines) if re.match(r"^mcpSettings:\s*$", l)]
-    if ms:
-        lines[ms[0] + 1: ms[0] + 1] = ["  allowedAddresses:", '    - "remotion-mcp:3700"']
-    else:
-        lines += ["", "mcpSettings:", "  allowedAddresses:", '    - "remotion-mcp:3700"']
-text = "\n".join(lines)
-with open(path, "r+", encoding="utf-8") as f:
-    f.seek(0); f.write(text); f.truncate()
-print("mcpServers.studio əlavə edildi")
-PY
-python3 -c "import yaml" 2>/dev/null && { python3 -c "import yaml,sys; yaml.safe_load(open(sys.argv[1]))" "$YAML" || { restore; exit 1; }; }
+python3 "$REPO/deploy/lcyaml.py" "$YAML" add-studio "$SECRET" || { restore; exit 1; }
+check_yaml "$YAML" || { restore; exit 1; }
 green "OK"
 
 step "4/5 nginx"

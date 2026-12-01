@@ -4,23 +4,31 @@ import { execFileSync, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
-import { start, customers, updates, seen } from './mock.mjs';
+import { start, customers, budgets, maxOf, updates, seen } from './mock.mjs';
 
 await start();
 customers.set('user-1', { spend: 0, max_budget: 2 });
 customers.set('poor', { spend: 0, max_budget: 0.02 });
 customers.set('free', { spend: 0, max_budget: 0.0012, models: ['gemma'] });
+budgets.set('paid-tier', { max_budget: 5, budget_duration: '30d' });
+customers.set('tier-a', { spend: 0, budget_id: 'paid-tier' });
+customers.set('tier-b', { spend: 0, budget_id: 'paid-tier' });
 
 fs.rmSync('/tmp/rm-media-data', { recursive: true, force: true });
-const env = { ...process.env, PORT: '3712', MCP_SHARED_SECRET: 'testsecret', DATA_DIR: '/tmp/rm-media-data', PUBLIC_BASE_URL: 'http://127.0.0.1:3712',
+const env = { ...process.env, PORT: '3712', MCP_SHARED_SECRET: 'testsecret', DATA_DIR: '/tmp/rm-media-data', PUBLIC_BASE_URL: 'http://127.0.0.1:3712', MEDIA_INFO_ALLOW_HOSTS: '127.0.0.1:3712',
   LITELLM_URL: 'http://127.0.0.1:4778', LITELLM_MEDIA_KEY: 'media-key', LITELLM_ADMIN_KEY: 'admin-key', OPENROUTER_API_KEY: 'or-key',
   OPENROUTER_BASE_URL: 'http://127.0.0.1:4777', VIDEO_MODELS: 'google/veo-3.1-lite', TTS_MODELS: 'elevenlabs/eleven-v4-turbo', COST_MARKUP: '1.5' };
 for (const k of ['HTTP_PROXY', 'HTTPS_PROXY', 'http_proxy', 'https_proxy']) delete env[k];
-const srv = spawn(process.execPath, ['server.js'], { env, stdio: ['ignore', 'pipe', 'pipe'] });
+let srv;
 let log = '';
-srv.stdout.on('data', (d) => (log += d));
-srv.stderr.on('data', (d) => (log += d));
-for (let i = 0; i < 50 && !log.includes('listening'); i++) await new Promise((r) => setTimeout(r, 100));
+async function startServer() {
+  log = '';
+  srv = spawn(process.execPath, ['server.js'], { env, stdio: ['ignore', 'pipe', 'pipe'] });
+  srv.stdout.on('data', (d) => (log += d));
+  srv.stderr.on('data', (d) => (log += d));
+  for (let i = 0; i < 50 && !log.includes('listening'); i++) await new Promise((r) => setTimeout(r, 100));
+}
+await startServer();
 
 let n = 0;
 const ok = (m) => console.log(`ok ${++n} - ${m}`);
@@ -42,7 +50,7 @@ const settle = async () => {
     await new Promise((x) => setTimeout(x, 200));
   }
 };
-const c = await conn('user-1');
+let c = await conn('user-1');
 
 const names = (await c.listTools()).tools.map((t) => t.name);
 for (const t of ['generate_image', 'generate_video', 'generate_speech', 'generate_music', 'credit_status', 'create_project', 'render_video']) assert.ok(names.includes(t), t);
@@ -59,16 +67,16 @@ assert.equal((await fetch(r.url)).headers.get('content-type'), 'image/png');
 const pic = r.url;
 await settle();
 assert.equal(customers.get('user-1').spend, 0.007);
-assert.ok(Math.abs(customers.get('user-1').max_budget - (2 - 0.0035)) < 1e-6, String(customers.get('user-1').max_budget));
+assert.ok(Math.abs(maxOf('user-1') - (2 - 0.0035)) < 1e-6, String(maxOf('user-1')));
 ok(`picture via LiteLLM with user id; LiteLLM spend 0.007 + markup 0.0035 charged; link serves png`);
 
 // picture direct (Flux 3 Klein): charged cost x 1.5 = 0.045
-const before = customers.get('user-1').max_budget;
+const before = maxOf('user-1');
 r = J(await call(c, 'generate_image', { prompt: 'a pear', model: 'black-forest-labs/flux-3-image-klein' }));
 assert.equal(r.ok, true);
 assert.equal(seen.findLast((x) => x.path === '/images').body.model, 'black-forest-labs/flux-3-image-klein');
 await settle();
-assert.ok(Math.abs(before - customers.get('user-1').max_budget - 0.045) < 1e-6);
+assert.ok(Math.abs(before - maxOf('user-1') - 0.045) < 1e-6);
 ok('picture direct to OpenRouter, 0.045 taken off the LiteLLM balance');
 
 r = J(await call(c, 'generate_image', { prompt: 'the same apple on a beach', reference_image_urls: [pic] }));
@@ -118,6 +126,43 @@ const cf = await conn('free');
 r = await call(cf, 'generate_image', { prompt: 'a red apple' });
 assert.ok(r.isError && /paid credit pack/.test(r.content[0].text));
 ok('not enough credit -> refused; free plan -> refused');
+
+// a video survives a server restart: same job id, finished after the restart, charged once
+{
+  const b0 = maxOf('user-1');
+  let v2 = J(await call(c, 'generate_video', { prompt: 'rain on a window', duration: 6, wait_seconds: 1 }));
+  assert.equal(v2.state, 'running', JSON.stringify(v2));
+  for (let i = 0; i < 40 && !fs.existsSync('/tmp/rm-media-data/videos.json'); i++) await new Promise((r) => setTimeout(r, 100));
+  await new Promise((r) => setTimeout(r, 500));
+  assert.ok(JSON.parse(fs.readFileSync('/tmp/rm-media-data/videos.json', 'utf8')).some((r) => r.jobId === v2.job_id));
+  srv.kill('SIGKILL');
+  await new Promise((r) => setTimeout(r, 500));
+  await startServer();
+  assert.match(log, /resumed/);
+  c = await conn('user-1');
+  v2 = await wait(c, J(await call(c, 'job_status', { job_id: v2.job_id, wait_seconds: 1 })));
+  assert.equal(v2.state, 'done', JSON.stringify(v2));
+  await settle();
+  assert.ok(Math.abs(b0 - maxOf('user-1') - 0.6) < 1e-6, `charged ${b0 - maxOf('user-1')}`);
+  assert.deepEqual(JSON.parse(fs.readFileSync('/tmp/rm-media-data/videos.json', 'utf8')), []);
+  ok('video resumed after a server restart (same job id), charged once: ' + (b0 - maxOf('user-1')).toFixed(4));
+  const cn = await call(c, 'cancel_job', { job_id: v2.job_id });
+  assert.ok(cn.isError && /cannot be stopped/.test(cn.content[0].text));
+  ok('an AI video cannot be cancelled once sent');
+}
+
+// a customer on a shared budget row gets its own row; the others on that row are not charged
+{
+  const ca = await conn('tier-a');
+  const r2 = J(await call(ca, 'generate_image', { prompt: 'a red apple', model: 'black-forest-labs/flux-3-image-klein' }));
+  assert.equal(r2.ok, true, JSON.stringify(r2));
+  for (let i = 0; i < 30 && customers.get('tier-a').budget_id === 'paid-tier'; i++) await new Promise((x) => setTimeout(x, 200));
+  assert.notEqual(customers.get('tier-a').budget_id, 'paid-tier');
+  assert.ok(Math.abs(maxOf('tier-a') - (5 - 0.045)) < 1e-6, String(maxOf('tier-a')));
+  assert.equal(budgets.get(customers.get('tier-a').budget_id).budget_duration, '30d');
+  assert.equal(maxOf('tier-b'), 5);
+  ok('shared budget row: the user got an own row (5 -> 4.955, 30d kept); the other user on the row still has 5');
+}
 
 // use all of it in a Remotion video
 const p = J(await call(c, 'create_project', { name: 'media test', width: 720, height: 1280, duration_seconds: 4 }));

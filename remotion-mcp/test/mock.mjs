@@ -40,27 +40,45 @@ or.post('/audio/speech', (req, res) => {
 });
 
 // ---- LiteLLM
-export const customers = new Map();
+export const customers = new Map(); // id -> { spend, max_budget } or { spend, budget_id } (a shared budget row)
+export const budgets = new Map(); // budget_id -> { max_budget, budget_duration }
 export const updates = [];
 const ll = express();
 ll.use(express.json({ limit: '20mb' }));
 const admin = (req, res, next) => (req.get('authorization') === 'Bearer admin-key' ? next() : res.status(401).json({ error: 'no' }));
 const mediaKey = (req, res, next) => (req.get('authorization') === 'Bearer media-key' ? next() : res.status(401).json({ error: { message: 'bad media key' } }));
+// like LiteLLM: a customer's max_budget lives in a budget row, which several customers may share
+const row = (c) => (c.budget_id ? { budget_id: c.budget_id, ...budgets.get(c.budget_id) } : { budget_id: null, max_budget: c.max_budget });
+export const maxOf = (id) => row(customers.get(id)).max_budget;
+const info = (id, c) => ({ user_id: id, spend: c.spend, blocked: false, models: c.models || [], budget_id: c.budget_id || null, litellm_budget_table: row(c) });
 ll.get('/customer/info', admin, (req, res) => {
   const c = customers.get(req.query.end_user_id);
   if (!c) return res.status(400).json({ error: 'not found' });
-  res.json({ user_id: req.query.end_user_id, spend: c.spend, blocked: false, models: c.models || [], litellm_budget_table: { max_budget: c.max_budget } });
+  res.json(info(req.query.end_user_id, c));
+});
+ll.get('/customer/list', admin, (_q, res) => res.json([...customers].map(([id, c]) => info(id, c))));
+ll.post('/budget/new', admin, (req, res) => {
+  const id = 'b-' + (budgets.size + 1);
+  budgets.set(id, { max_budget: req.body.max_budget, budget_duration: req.body.budget_duration ?? null });
+  res.json({ budget_id: id, max_budget: req.body.max_budget });
 });
 ll.post('/customer/update', admin, (req, res) => {
   const c = customers.get(req.body.user_id);
-  updates.push({ id: req.body.user_id, from: c.max_budget, to: req.body.max_budget });
-  c.max_budget = req.body.max_budget;
+  if (!c) return res.status(404).json({ error: 'not found' });
+  if (req.body.budget_id) {
+    c.budget_id = req.body.budget_id;
+    delete c.max_budget;
+  } else if (typeof req.body.max_budget === 'number') {
+    updates.push({ id: req.body.user_id, from: maxOf(req.body.user_id), to: req.body.max_budget });
+    if (c.budget_id) budgets.get(c.budget_id).max_budget = req.body.max_budget; // the shared row changes for everyone
+    else c.max_budget = req.body.max_budget;
+  }
   res.json({ ok: true });
 });
 function spend(user, usd) {
   const c = customers.get(user);
   if (!c) return 'no customer';
-  if (c.spend + usd > c.max_budget) return 'Budget has been exceeded';
+  if (c.spend + usd > maxOf(user)) return 'Budget has been exceeded';
   c.spend = +(c.spend + usd).toFixed(6);
   return null;
 }

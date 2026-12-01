@@ -106,12 +106,12 @@ case "$MK_RAW" in
   *) MK="$MK_RAW" ;;
 esac
 [ -n "$MK" ] || { read -rs -p "LiteLLM master key: " MK; echo; }
-AUTH="Authorization: Bearer $MK"
-curl -s -m 15 -X POST "$URL/key/delete" -H "$AUTH" -H 'Content-Type: application/json' -d '{"key_aliases":["remotion-mcp"]}' >/dev/null 2>&1 || true
-NEWKEY="$(curl -s -m 20 -X POST "$URL/key/generate" -H "$AUTH" -H 'Content-Type: application/json' \
+auth() { printf 'Authorization: Bearer %s\n' "$1"; } # keys go in through a pipe, not the process list
+curl -s -m 15 -X POST "$URL/key/delete" -H @<(auth "$MK") -H 'Content-Type: application/json' -d '{"key_aliases":["remotion-mcp"]}' >/dev/null 2>&1 || true
+NEWKEY="$(curl -s -m 20 -X POST "$URL/key/generate" -H @<(auth "$MK") -H 'Content-Type: application/json' \
   -d "{\"key_alias\":\"remotion-mcp\",\"models\":$MODELS,\"max_budget\":30,\"budget_duration\":\"1d\",\"metadata\":{\"purpose\":\"studio MCP media (pictures, music)\"}}" |
   python3 -c 'import sys,json; print(json.load(sys.stdin).get("key",""))' 2>/dev/null || true)"
-unset MK MK_RAW AUTH
+unset MK MK_RAW
 [ -n "$NEWKEY" ] || { red "Açar yaradılmadı"; exit 1; }
 green "Açar yaradıldı (gündəlik limit \$30). Kopyala — LibreChat serverində quraşdırma soruşanda yapışdıracaqsan:"
 echo
@@ -119,13 +119,13 @@ echo "$NEWKEY"
 echo
 
 spend() {
-  curl -s -m 10 "$URL/key/info?key=$NEWKEY" -H "Authorization: Bearer $NEWKEY" |
+  curl -s -m 10 "$URL/key/info" -H @<(auth "$NEWKEY") |
     python3 -c 'import sys,json; j=json.load(sys.stdin); print((j.get("info") or j).get("spend") or 0)' 2>/dev/null || echo "?"
 }
 
 step "4/5 Test: LiteLLM-dən bir şəkil (9:16) — xərc yazılırmı?"
 S0="$(spend)"
-curl -s -m 120 -X POST "$URL/v1/images/generations" -H "Authorization: Bearer $NEWKEY" -H 'Content-Type: application/json' \
+curl -s -m 120 -X POST "$URL/v1/images/generations" -H @<(auth "$NEWKEY") -H 'Content-Type: application/json' \
   -d '{"model":"recraft-v4.1-flash-v2","prompt":"a red apple on a white table","n":1,"image_config":{"aspect_ratio":"9:16"}}' |
 python3 -c '
 import sys, json, base64, struct
@@ -146,7 +146,7 @@ S1="$(spend)"
 echo "açarın xərci: $S0 -> $S1"
 
 step "5/5 Test: LiteLLM-dən qısa musiqi (Lyria clip) — xərc yazılırmı?"
-curl -s -N -m 180 -X POST "$URL/v1/chat/completions" -H "Authorization: Bearer $NEWKEY" -H 'Content-Type: application/json' \
+curl -s -N -m 180 -X POST "$URL/v1/chat/completions" -H @<(auth "$NEWKEY") -H 'Content-Type: application/json' \
   -d '{"model":"lyria-3-clip-preview","stream":true,"stream_options":{"include_usage":true},"modalities":["text","audio"],"audio":{"format":"mp3"},"messages":[{"role":"user","content":"10 second calm piano, instrumental"}]}' |
 python3 -c '
 import sys, json

@@ -172,5 +172,34 @@ assert.equal(v.result.ok, false);
 assert.match(v.result.error, /outside the project/);
 ok('import of a file outside the project is blocked');
 
+// the video's code cannot reach internal addresses (here: this machine's private IP); public/local media still load
+const inner = process.env.PRIVATE_URL;
+if (inner) {
+  await call(c, 'write_files', { project_id: pid, files: [
+    { path: 'src/index.ts', content: "import {registerRoot} from 'remotion';\nimport {RemotionRoot} from './Root';\nregisterRoot(RemotionRoot);\n" },
+    { path: 'src/Root.tsx', content: `import {Composition} from 'remotion';\nimport {Probe} from './Probe';\nexport const RemotionRoot = () => <Composition id="Main" component={Probe} width={540} height={960} fps={30} durationInFrames={30} />;\n` },
+    { path: 'src/Probe.tsx', content: `import {useEffect, useState} from 'react';
+import {AbsoluteFill, continueRender, delayRender} from 'remotion';
+export const Probe = () => {
+  const [t, setT] = useState('...');
+  const [h] = useState(() => delayRender());
+  useEffect(() => { fetch('${inner}').then((r) => r.text()).then((x) => setT('OPEN:' + x)).catch(() => setT('BLOCKED')).finally(() => continueRender(h)); }, []);
+  return <AbsoluteFill style={{background: t.startsWith('OPEN') ? '#ff0000' : '#00ff00', fontSize: 60}}><div id="r">{t}</div></AbsoluteFill>;
+};
+` },
+  ] });
+  const still = await call(c, 'render_still', { project_id: pid, frame: 0 });
+  const img = still.content.find((x) => x.type === 'image');
+  assert.ok(img, still.content[0].text);
+  fs.writeFileSync('/tmp/rm_probe.jpg', Buffer.from(img.data, 'base64'));
+  const px = execFileSync('ffmpeg', ['-loglevel', 'error', '-i', '/tmp/rm_probe.jpg', '-vf', 'format=rgb24,crop=1:1:10:200', '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-']);
+  const expectOpen = process.env.EXPECT_OPEN === '1';
+  assert.ok(expectOpen ? px[0] > 200 && px[1] < 60 : px[1] > 200 && px[0] < 60, `pixel ${[...px]}`);
+  ok(expectOpen ? 'control run: internal address reachable without the filter (OPEN)' : 'internal address blocked for the video code (BLOCKED)');
+  const mi = await call(c, 'get_media_info', { url: inner });
+  assert.ok(mi.isError && /internal address/.test(mi.content[0].text), mi.content[0].text);
+  ok('get_media_info refuses internal addresses');
+}
+
 console.log(`ALL ${n} CHECKS PASSED`);
 process.exit(0);

@@ -52,8 +52,36 @@ async function typeErrors() {
   }
 }
 
+/** Relative/absolute module paths in the sources that point outside the project (also catches type-only
+ * imports, which webpack never sees but TypeScript would read and print in its errors). */
+function outsideImports() {
+  const src = path.join(job.project, 'src');
+  const bad = [];
+  const walk = (d) => {
+    for (const e of fs.readdirSync(d, { withFileTypes: true })) {
+      const p = path.join(d, e.name);
+      if (e.isDirectory()) walk(p);
+      else if (/\.(tsx?|json|css)$/.test(e.name)) {
+        const text = fs.readFileSync(p, 'utf8');
+        const re = /(?:\bfrom\s*|\bimport\s*\(\s*|\brequire\s*\(\s*|\bimport\s+|<reference\s+path\s*=\s*|url\(\s*)['"]([^'"]+)['"]/g;
+        let m;
+        while ((m = re.exec(text))) {
+          const spec = m[1];
+          if (!spec.startsWith('.') && !spec.startsWith('/')) continue; // a package name
+          const target = path.resolve(path.dirname(p), spec);
+          if (target !== src && !target.startsWith(src + path.sep)) bad.push(`${path.relative(job.project, p)}: ${spec}`);
+        }
+      }
+    }
+  };
+  walk(src);
+  return bad;
+}
+
 try {
   const entry = path.join(job.project, 'src', 'index.ts');
+  const outside = outsideImports();
+  if (outside.length) done({ ok: false, stage: 'imports', error: `Imports outside the project's src/ are not allowed: ${outside.slice(0, 5).join('; ')}` });
   if (!fs.existsSync(entry)) done({ ok: false, error: 'src/index.ts is missing (it must call registerRoot)' });
 
   // agent code may import only its own project files and the shared packages (not other users' files)

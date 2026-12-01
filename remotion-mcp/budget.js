@@ -52,6 +52,8 @@ async function customer(uid) {
   const maxBudget = j?.litellm_budget_table?.max_budget ?? j?.max_budget ?? null;
   return {
     found: true,
+    budgetId: j?.litellm_budget_table?.budget_id ?? j?.budget_id ?? null,
+    budgetRow: j?.litellm_budget_table ?? null,
     blocked: Boolean(j?.blocked),
     maxBudget: typeof maxBudget === 'number' ? maxBudget : null,
     spend: Number(j?.spend) || 0,
@@ -116,6 +118,53 @@ export function charge(uid, usd, { direct = false } = {}) {
   flush(uid);
 }
 
+// LiteLLM's /customer/update changes the customer's budget ROW. If that row is shared by several customers
+// (a tier like "paid"), lowering it would lower everyone's balance. So a customer on a shared row first gets
+// a personal budget row (same settings, new amount); only personal rows are updated in place.
+let sharedCache = { at: 0, counts: new Map() };
+async function budgetShareCount(budgetId) {
+  if (Date.now() - sharedCache.at > 600_000) {
+    const res = await fetch(`${URL_}/customer/list`, { headers: { Authorization: `Bearer ${ADMIN_KEY}` }, signal: AbortSignal.timeout(30_000) });
+    if (!res.ok) throw new Error(`LiteLLM /customer/list HTTP ${res.status}`);
+    const counts = new Map();
+    for (const c of await res.json()) {
+      const b = c?.litellm_budget_table?.budget_id ?? c?.budget_id;
+      if (b) counts.set(b, (counts.get(b) || 0) + 1);
+    }
+    sharedCache = { at: Date.now(), counts };
+  }
+  return sharedCache.counts.get(budgetId) || 0;
+}
+
+async function setMaxBudget(uid, c, newMax) {
+  const post = (p, body) =>
+    fetch(`${URL_}${p}`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${ADMIN_KEY}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(15_000),
+    });
+  if (c.budgetId && (await budgetShareCount(c.budgetId)) > 1) {
+    const row = c.budgetRow || {};
+    const keep = Object.fromEntries(
+      ['budget_duration', 'soft_budget', 'tpm_limit', 'rpm_limit', 'max_parallel_requests', 'model_max_budget', 'budget_reset_at']
+        .filter((k) => row[k] !== null && row[k] !== undefined)
+        .map((k) => [k, row[k]]),
+    );
+    const nb = await post('/budget/new', { ...keep, max_budget: newMax });
+    if (!nb.ok) throw new Error(`LiteLLM /budget/new HTTP ${nb.status}`);
+    const budgetId = (await nb.json())?.budget_id;
+    if (!budgetId) throw new Error('LiteLLM /budget/new returned no budget_id');
+    const up = await post('/customer/update', { user_id: uid, budget_id: budgetId });
+    if (!up.ok) throw new Error(`LiteLLM /customer/update (budget_id) HTTP ${up.status}`);
+    sharedCache.at = 0; // counts changed
+    console.log(`[credit] ${uid}: moved from shared budget ${c.budgetId} to own budget ${budgetId}`);
+    return;
+  }
+  const res = await post('/customer/update', { user_id: uid, max_budget: newMax });
+  if (!res.ok) throw new Error(`LiteLLM /customer/update HTTP ${res.status}`);
+}
+
 const queues = new Map();
 const lastTarget = new Map(); // uid -> { from, to, amount } of an update whose answer we did not get
 function flush(uid) {
@@ -139,15 +188,11 @@ function flush(uid) {
       newMax = 0;
     }
     lastTarget.set(uid, { from: c.maxBudget, to: newMax, amount });
-    const res = await fetch(`${URL_}/customer/update`, {
-      method: 'POST',
-      headers: { Authorization: `Bearer ${ADMIN_KEY}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ user_id: uid, max_budget: newMax }),
-      signal: AbortSignal.timeout(15_000),
-    });
-    if (!res.ok) {
-      lastTarget.delete(uid);
-      throw new Error(`LiteLLM /customer/update HTTP ${res.status}`);
+    try {
+      await setMaxBudget(uid, c, newMax);
+    } catch (err) {
+      if (!/abort|timeout/i.test(String(err?.name) + String(err?.message))) lastTarget.delete(uid); // a clear refusal: nothing applied
+      throw err;
     }
     lastTarget.delete(uid);
     led.pending[uid] = r6((led.pending[uid] || 0) - amount);

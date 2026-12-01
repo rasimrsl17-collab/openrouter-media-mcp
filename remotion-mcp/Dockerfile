@@ -15,14 +15,16 @@ COPY remotion-base/package.json remotion-base/package-lock.json remotion-base/
 RUN cd remotion-base && npm ci --no-audit --no-fund && npx remotion browser ensure
 # the renderer looks for the browser next to the nearest package.json of the working dir (each project's dir),
 # so point it at the copy downloaded here once
-ENV REMOTION_BROWSER_EXECUTABLE=/app/remotion-base/node_modules/.remotion/chrome-headless-shell/linux64/chrome-headless-shell-linux64/chrome-headless-shell
-RUN test -x "$REMOTION_BROWSER_EXECUTABLE" && "$REMOTION_BROWSER_EXECUTABLE" --version || (echo "browser missing"; exit 1)
+# Chrome is started through chrome-wrapper.sh, which sends its traffic through the egress filter (egress.js)
+ENV REMOTION_CHROME_REAL=/app/remotion-base/node_modules/.remotion/chrome-headless-shell/linux64/chrome-headless-shell-linux64/chrome-headless-shell \
+    REMOTION_BROWSER_EXECUTABLE=/app/chrome-wrapper.sh
+RUN test -x "$REMOTION_CHROME_REAL" && "$REMOTION_CHROME_REAL" --version || (echo "browser missing"; exit 1)
 COPY package.json package-lock.json ./
 RUN npm ci --omit=dev --no-audit --no-fund
-COPY server.js worker.mjs budget.js media.js guide.md ./
+COPY server.js worker.mjs budget.js media.js egress.js guide.md chrome-wrapper.sh ./
 
-RUN useradd -m -u 10001 remotion && mkdir -p /data/remotion && chown -R remotion /data/remotion /app
-USER remotion
+# the server runs as root only to start each render as the unprivileged "render" user (see server.js)
+RUN useradd -r -m -u 10002 render && mkdir -p /data/remotion && chmod 755 /data/remotion
 VOLUME /data/remotion
 EXPOSE 3700
 HEALTHCHECK --interval=30s --timeout=5s --start-period=20s CMD node -e "fetch('http://127.0.0.1:3700/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"

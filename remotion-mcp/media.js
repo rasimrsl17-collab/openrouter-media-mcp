@@ -240,7 +240,7 @@ async function toPngDataUrl(file, ffmpeg) {
 }
 
 /** Starts a video; `onDone` is awaited by the job runner. Returns the job body (async function). */
-export function videoTask(uid, dir, args, { localFile, ffmpeg }) {
+export function videoTask(uid, dir, args, { localFile, ffmpeg, persist }) {
   return async (job) => {
     const m = args.model || VIDEO_MODELS[0];
     if (!m || !VIDEO_MODELS.includes(m)) throw new MediaError(`Unknown video model ${m}. Use one of: ${VIDEO_MODELS.join(', ')}`);
@@ -262,44 +262,57 @@ export function videoTask(uid, dir, args, { localFile, ffmpeg }) {
     }
     const est = EST.videoPerSecond * duration * MARKUP;
     const release = await hold(uid, est, { direct: true });
+    let rec;
     try {
       job.stage = 'submitting';
-      let res = await or('/videos', { method: 'POST', body });
+      const res = await or('/videos', { method: 'POST', body });
       if (!res.ok) throw new MediaError(`Video failed (${m}): ${await errorText(res)}`);
       const id = (await res.json())?.id;
       if (!id) throw new MediaError(`Video failed (${m}): no job id`);
       // the generation is now paid on OpenRouter: charge the estimate now, correct it to the real cost later
       charge(uid, est, { direct: true });
-      release(); // the charge replaces the hold
-      job.charged = est;
-      const end = Date.now() + Number(env('VIDEO_MAX_WAIT_SECONDS', '900')) * 1000;
-      let st = {};
-      while (Date.now() < end) {
-        await new Promise((r) => setTimeout(r, 5000));
-        res = await or(`/videos/${encodeURIComponent(id)}`, { ms: 30_000 }).catch(() => null);
-        if (!res?.ok) continue;
-        st = await res.json();
-        job.stage = `generating (${st.status || '...'})`;
-        if (['completed', 'failed', 'cancelled', 'error'].includes(st.status)) break;
-      }
-      if (st.status !== 'completed') {
-        if (['failed', 'cancelled', 'error'].includes(st.status)) {
-          charge(uid, -est); // OpenRouter does not bill failed generations: give the estimate back
-          logUsage({ uid, kind: 'video', model: m, via: 'openrouter', status: st.status, charged: 0 });
-        } else logUsage({ uid, kind: 'video', model: m, via: 'openrouter', status: 'timed out', charged: est });
-        throw new MediaError(`Video failed (${m}): ${st.status || 'timed out'} ${st.error?.message || st.error || ''}`.trim());
-      }
-      res = await or(`/videos/${encodeURIComponent(id)}/content?index=0`, { ms: 300_000 });
-      if (!res.ok) throw new MediaError(`Video download failed: ${await errorText(res)}`);
-      const bytes = Buffer.from(await res.arrayBuffer());
-      const cost = typeof st?.usage?.cost === 'number' ? st.usage.cost : EST.videoPerSecond * duration;
-      charge(uid, cost * MARKUP - est, { direct: true }); // correct the estimate to the real cost
-      logUsage({ uid, kind: 'video', model: m, via: 'openrouter', seconds: duration, cost, charged: cost * MARKUP, reported: typeof st?.usage?.cost === 'number' });
-      return { ok: true, file: save(dir, bytes, 'video/mp4', 'clip'), model: m, seconds: duration, cost_usd: +(cost * MARKUP).toFixed(4) };
+      rec = { jobId: job.id, uid, dir, orId: id, model: m, duration, est, at: Date.now() };
+      persist?.add(rec); // survives a restart: the server finishes it after starting again
     } finally {
-      release();
+      release(); // the charge replaces the hold
+    }
+    try {
+      return await pollVideo(job, rec);
+    } finally {
+      persist?.remove(rec);
     }
   };
+}
+
+/** Waits for a submitted video, downloads it and settles its cost. Also used after a restart. */
+export async function pollVideo(job, { uid, dir, orId: id, model: m, duration, est, at }) {
+  const end = (at || Date.now()) + Number(env('VIDEO_MAX_WAIT_SECONDS', '900')) * 1000;
+  let st = {};
+  while (Date.now() < end) {
+    await new Promise((r) => setTimeout(r, 5000));
+    const res = await or(`/videos/${encodeURIComponent(id)}`, { ms: 30_000 }).catch(() => null);
+    if (!res?.ok) continue;
+    st = await res.json();
+    job.stage = `generating (${st.status || '...'})`;
+    if (['completed', 'failed', 'cancelled', 'error'].includes(st.status)) break;
+  }
+  if (st.status !== 'completed') {
+    if (['failed', 'cancelled', 'error'].includes(st.status)) {
+      charge(uid, -est); // OpenRouter does not bill failed generations: give the estimate back
+      logUsage({ uid, kind: 'video', model: m, via: 'openrouter', status: st.status, charged: 0 });
+    } else logUsage({ uid, kind: 'video', model: m, via: 'openrouter', status: 'timed out', charged: est });
+    throw new MediaError(`Video failed (${m}): ${st.status || 'timed out'} ${st.error?.message || st.error || ''}`.trim());
+  }
+  const res = await or(`/videos/${encodeURIComponent(id)}/content?index=0`, { ms: 300_000 });
+  if (!res.ok) {
+    logUsage({ uid, kind: 'video', model: m, via: 'openrouter', status: 'download failed', charged: est });
+    throw new MediaError(`Video download failed: ${await errorText(res)}`);
+  }
+  const bytes = Buffer.from(await res.arrayBuffer());
+  const cost = typeof st?.usage?.cost === 'number' ? st.usage.cost : EST.videoPerSecond * duration;
+  charge(uid, cost * MARKUP - est, { direct: true }); // correct the estimate to the real cost
+  logUsage({ uid, kind: 'video', model: m, via: 'openrouter', seconds: duration, cost, charged: cost * MARKUP, reported: typeof st?.usage?.cost === 'number' });
+  return { ok: true, file: save(dir, bytes, 'video/mp4', 'clip'), model: m, seconds: duration, cost_usd: +(cost * MARKUP).toFixed(4) };
 }
 
 export { CreditError };

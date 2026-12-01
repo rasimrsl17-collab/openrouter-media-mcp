@@ -28,27 +28,10 @@ done
 green "OK"
 
 step "2/4 librechat.yaml"
-python3 - "$YAML" <<'PY'
-import re, sys
-path = sys.argv[1]
-lines = open(path, encoding="utf-8").read().split("\n")
-for name in ("openrouter-media", "studio"):
-    s = next((i for i, l in enumerate(lines) if re.match(rf"^  {re.escape(name)}:\s*$", l)), None)
-    if s is None:
-        print(f"yoxdur: mcpServers.{name}"); continue
-    e = s + 1
-    while e < len(lines) and (lines[e].startswith("    ") or not lines[e].strip()):
-        e += 1
-    if name == "studio" and not any("studio-mcp:3600" in l for l in lines[s:e]):
-        print("saxlanıldı: mcpServers.studio (yeni studio MCP-dir)"); continue
-    del lines[s:e]
-    print(f"silindi: mcpServers.{name}")
-n = len(lines)
-lines = [l for l in lines if not re.match(r'^\s+- "?(openrouter-media:3400|studio-mcp:3600|revideo-render:\d+)"?\s*$', l)]
-print(f"allowedAddresses-dən silindi: {n - len(lines)}")
-open(path, "w", encoding="utf-8").write("\n".join(lines))
-PY
-python3 -c "import yaml" 2>/dev/null && { python3 -c "import yaml,sys; yaml.safe_load(open(sys.argv[1]))" "$YAML" || { restore; exit 1; }; }
+python3 "$(dirname "$0")/lcyaml.py" "$YAML" remove-old || { restore; exit 1; }
+if docker exec -i -w /app "$API_CONTAINER" node -e "require('js-yaml').load(require('fs').readFileSync(0,'utf8'))" < "$YAML" 2>/tmp/yamlerr; then :
+elif grep -q "Cannot find module" /tmp/yamlerr && python3 -c "import yaml" 2>/dev/null && python3 -c "import yaml,sys; yaml.safe_load(open(sys.argv[1]))" "$YAML"; then :
+else red "librechat.yaml yoxlamadan keçmədi:"; head -5 /tmp/yamlerr; restore; exit 1; fi
 green "OK"
 
 step "3/4 nginx"
@@ -58,7 +41,7 @@ path = sys.argv[1]
 text = open(path, encoding="utf-8").read()
 for prefix in ("/mcp-media/", "/studio/"):
     while True:
-        m = re.search(r"^[ \t]*(#[^\n]*\n[ \t]*)?location\s+" + re.escape(prefix) + r"[^\n{]*\{", text, re.M)
+        m = re.search(r"^[ \t]*(#[^\n]*(?:MCP|mcp|media|studio)[^\n]*\n[ \t]*)?location\s+" + re.escape(prefix) + r"[^\n{]*\{", text, re.M)
         if not m:
             break
         i, depth = text.index("{", m.start()), 0
