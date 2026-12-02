@@ -16,6 +16,7 @@ import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprot
 import { CreditError, available, initBudget, pendingFor } from './budget.js';
 import * as media from './media.js';
 import { safeDownload, startEgressProxy } from './egress.js';
+import * as social from './social.js';
 
 const HERE = path.dirname(new URL(import.meta.url).pathname);
 const env = (k, d) => (process.env[k] ?? '').trim() || d;
@@ -122,6 +123,13 @@ function localFile(uid, url) {
   return fs.existsSync(p) ? p : null;
 }
 
+/** A link to one of this user's own files (AI media or a rendered video/still), or null. */
+function ownFile(uid, url) {
+  if (localFile(uid, url)) return true;
+  const m = new RegExp(`^${PUBLIC.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}/files/${userHash(uid)}/projects/([a-z0-9][a-z0-9-]{0,40})/out/([A-Za-z0-9._-]+\\.(mp4|jpg|png))$`).exec(String(url));
+  return Boolean(m && fs.existsSync(path.join(userDir(uid), 'projects', m[1], 'out', m[2])));
+}
+
 function projectDir(uid, id) {
   if (!/^[a-z0-9][a-z0-9-]{0,40}$/.test(id || '')) throw new UserError('Unknown project id. Use create_project first.');
   const d = path.join(userDir(uid), 'projects', id);
@@ -201,6 +209,7 @@ const LIMITS = {
   render: RENDERS_PER_DAY,
   still: Number(env('STILLS_PER_DAY', '200')),
   check: Number(env('CHECKS_PER_DAY', '300')),
+  post: Number(env('POSTS_PER_DAY', '10')), // social posts per user (free for the user, paid by the site)
 };
 /** Daily counters per user. delta 0: is there room today? 1: count one, -1: give one back. */
 function take(uid, kind, delta) {
@@ -750,6 +759,57 @@ const tools = {
     },
   },
 
+  ...(social.socialEnabled
+    ? {
+        social_accounts: {
+          description: "The user's own connected social media accounts (id, platform, username). Use the ids in social_post.",
+          schema: z.object({}),
+          run: async (a, uid) => {
+            const accounts = await social.listAccounts(userHash(uid));
+            return { accounts, next: accounts.length ? undefined : 'No account connected yet: offer social_connect_account.' };
+          },
+        },
+        social_connect_account: {
+          description:
+            'A link the user opens to connect one of THEIR OWN social accounts (log in on the platform). Give the link to the user; ' +
+            'after they finish, call social_accounts.',
+          schema: z.object({ platform: z.enum(social.PLATFORMS) }),
+          run: async (a, uid) => ({ url: await social.connectUrl(userHash(uid), a.platform), next: 'Give this link to the user. When they say they are done, call social_accounts.' }),
+        },
+        social_post: {
+          description:
+            "Publish (or schedule) a post with the user's own video/pictures to the user's own connected accounts. " +
+            'ALWAYS two calls: the first (no confirm_token) returns a preview and confirm_token; show the preview to the user and ' +
+            'call again with the token ONLY after the user clearly says yes. Media must be links made in this chat (rendered video or AI media).',
+          schema: z.object({
+            caption: z.string().min(1).max(2200),
+            media_urls: z.array(z.string().url()).min(1).max(10),
+            account_ids: z.array(z.string().min(3).max(80)).min(1).max(10),
+            title: z.string().max(100).optional().describe('YouTube title; default: first line of the caption'),
+            scheduled_at: z.string().optional().describe('ISO 8601 time to publish later; empty = now'),
+            ai_generated: z.boolean().default(true).describe('mark the content as AI-generated where the platform supports it'),
+            confirm_token: z.string().max(40).optional(),
+          }),
+          run: async (a, uid) => {
+            const notMine = a.media_urls.filter((u) => !ownFile(uid, u));
+            if (notMine.length) throw new UserError(`Only files made in this chat can be posted. Not found: ${notMine.join(', ')}`);
+            if (a.confirm_token) {
+              if (!take(uid, 'post', 0)) throw new UserError(`Daily limit of posts reached (${LIMITS.post}).`);
+              const r = await social.post(userHash(uid), a);
+              take(uid, 'post', 1);
+              return r;
+            }
+            return social.post(userHash(uid), a);
+          },
+        },
+        social_post_status: {
+          description: 'Status of a post made with social_post, with the link of each published post or the error per account.',
+          schema: z.object({ post_id: z.string() }),
+          run: async (a, uid) => social.postStatus(userHash(uid), a.post_id),
+        },
+      }
+    : {}),
+
   credit_status: {
     description: "The user's remaining credit in USD (shared with chat).",
     schema: z.object({}),
@@ -840,7 +900,7 @@ function buildServer(uid) {
       }
       return { content, isError: r?.result?.ok === false || r?.ok === false };
     } catch (err) {
-      if (err instanceof UserError || err instanceof CreditError || err instanceof media.MediaError) return fail(err.message);
+      if (err instanceof UserError || err instanceof CreditError || err instanceof media.MediaError || err instanceof social.SocialError) return fail(err.message);
       console.error('[tool]', req.params.name, err);
       return fail(`${req.params.name} failed: ${err.message}`);
     }

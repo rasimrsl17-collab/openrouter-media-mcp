@@ -59,6 +59,16 @@ MEDIA_KEY="$(cur_val LITELLM_MEDIA_KEY)"
 [ -n "$OR_KEY" ] || { read -rs -p "OpenRouter açarı: " OR_KEY; echo; }
 [ -n "$LITELLM_URL" ] || read -r -p "LiteLLM ünvanı (məs. http://10.116.0.7:4000): " LITELLM_URL
 [ -n "$MEDIA_KEY" ] || { read -rs -p "LiteLLM media açarı (litellm-add-media.sh verdi): " MEDIA_KEY; echo; }
+# Post for Me (social posting): optional; empty = the social tools are off. Asked only once; to set it later:
+#   PFM_SET=1 bash deploy/install-remotion-mcp.sh
+PFM_KEY="$(cur_val POSTFORME_API_KEY)"
+if [ -z "$PFM_KEY" ] && [ -z "$(cur_val POSTFORME_ASKED)" ] || [ -n "${PFM_SET:-}" ]; then
+  read -rs -p "Post for Me API açarı (boş burax = sosial paylaşım söndürülür): " PFM_KEY; echo
+fi
+if [ -n "$PFM_KEY" ]; then
+  P="$(curl -s -o /dev/null -w '%{http_code}' -H @<(printf 'Authorization: Bearer %s\n' "$PFM_KEY") 'https://api.postforme.dev/v1/social-accounts?limit=1')"
+  [ "$P" = 200 ] && echo "Post for Me açarı işləyir" || { red "Post for Me açarı işləmir (HTTP $P)"; exit 1; }
+fi
 LITELLM_URL="${LITELLM_URL%/}"
 
 step "1/5 LiteLLM yoxlanılır"
@@ -92,6 +102,9 @@ umask 077
   echo "MCP_SHARED_SECRET=$SECRET"
   echo "PUBLIC_BASE_URL=$PUBLIC"
   echo "OPENROUTER_API_KEY=$OR_KEY"
+  echo "POSTFORME_API_KEY=$PFM_KEY"
+  echo "POSTFORME_ASKED=1"
+  echo "POSTS_PER_DAY=$(pick POSTS_PER_DAY '' 10)"
   echo "LITELLM_URL=$LITELLM_URL"
   echo "LITELLM_MEDIA_KEY=$MEDIA_KEY"
   echo "LITELLM_ADMIN_KEY=$ADMIN_KEY"

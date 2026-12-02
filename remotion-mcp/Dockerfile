@@ -21,7 +21,7 @@ ENV REMOTION_CHROME_REAL=/app/remotion-base/node_modules/.remotion/chrome-headle
 RUN test -x "$REMOTION_CHROME_REAL" && "$REMOTION_CHROME_REAL" --version || (echo "browser missing"; exit 1)
 COPY package.json package-lock.json ./
 RUN npm ci --omit=dev --no-audit --no-fund
-COPY server.js worker.mjs budget.js media.js egress.js guide.md chrome-wrapper.sh ./
+COPY server.js worker.mjs budget.js media.js egress.js social.js guide.md chrome-wrapper.sh ./
 
 # the server runs as root only to start each render as the unprivileged "studio-render" user (see server.js):
 # rendered code cannot read the server's files (ledger, usage, keys in the environment). Other users' projects
