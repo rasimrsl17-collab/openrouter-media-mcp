@@ -91,9 +91,10 @@ export async function generateImage(uid, dir, { prompt, aspect_ratio, model, ref
   // reference pictures (same character/product in every picture) work only with the direct models
   if (refs.length && (!model || !IMAGE_DIRECT.includes(model))) {
     if (!IMAGE_DIRECT.length) throw new MediaError('Reference pictures are not available on this server.');
-    model = IMAGE_DIRECT[0];
+    model = [...IMAGE_DIRECT].sort((a, b) => imagePrice(a) - imagePrice(b))[0]; // the cheapest that accepts references
   }
-  const m = model || IMAGE_LITELLM[0] || IMAGE_DIRECT[0];
+  // the cheapest model unless one was asked for (models without a published price count as the general estimate)
+  const m = model || [...IMAGE_LITELLM, ...IMAGE_DIRECT].sort((a, b) => imagePrice(a) - imagePrice(b))[0];
   const viaLite = IMAGE_LITELLM.includes(m);
   if (!viaLite && !IMAGE_DIRECT.includes(m)) throw new MediaError(`Unknown picture model ${m}. Use one of: ${[...IMAGE_LITELLM, ...IMAGE_DIRECT].join(', ')}`);
   const release = await hold(uid, imagePrice(m) * MARKUP, { direct: !viaLite });
@@ -136,7 +137,8 @@ export async function generateImage(uid, dir, { prompt, aspect_ratio, model, ref
 // ---------------------------------------------------------------- music (LiteLLM, streamed audio)
 
 export async function generateMusic(uid, dir, { prompt, model }) {
-  const m = model || MUSIC_LITELLM[0];
+  // the cheapest model (short clip) unless a full song was asked for with a model name
+  const m = model || [...MUSIC_LITELLM].sort((a, b) => musicPrice(a) - musicPrice(b))[0];
   if (!MUSIC_LITELLM.includes(m)) throw new MediaError(`Unknown music model ${m}. Use one of: ${MUSIC_LITELLM.join(', ')}`);
   // MUSIC_VIA=direct: if the LiteLLM check showed music is not billed by LiteLLM, go direct and charge here
   const direct = MUSIC_VIA === 'direct';
@@ -338,22 +340,52 @@ async function toPngDataUrl(file, ffmpeg) {
 
 /** The allowed video model with the lowest price per second at its lowest resolution (models without a published
  * price come last). */
-export async function cheapestVideoModel() {
+/**
+ * The cheapest allowed video model that can do what this request needs: a start picture (first_frame), the
+ * aspect ratio, the length, and the resolution the user asked for. Price = published price per second at the
+ * resolution that would be used (a start picture adds its fee). Only when no model can do everything, the cheapest
+ * that can do the most important part (start picture, then aspect ratio) is used and the length is fitted.
+ */
+export async function cheapestVideoModel(need = {}) {
   const caps = await videoCaps();
-  let best = null;
+  const rows = [];
   for (const m of VIDEO_MODELS) {
-    const res = LOW_FIRST.filter((r) => (caps[m]?.supported_resolutions || RESOLUTIONS).includes(r) && RESOLUTIONS.includes(r));
-    const price = res.length ? videoPerSecond(m, res[0]) : null;
-    const score = price ?? Infinity;
-    if (!best || score < best.score) best = { m, score };
+    const c = caps[m] || {};
+    const res = LOW_FIRST.filter((r) => (c.supported_resolutions || RESOLUTIONS).includes(r) && RESOLUTIONS.includes(r));
+    if (!res.length) continue;
+    let useRes = res[0];
+    if (need.resolution) {
+      const want = LOW_FIRST.indexOf(need.resolution);
+      useRes = [...res].reverse().find((r) => LOW_FIRST.indexOf(r) <= want) || res[0];
+    }
+    const durs = (c.supported_durations || []).filter((d) => d > 0);
+    const price = videoPerSecond(m, useRes, { reference: Boolean(need.firstFrame) });
+    const fits = {
+      frame: !need.firstFrame || !c.supported_frame_images || c.supported_frame_images.includes('first_frame'),
+      aspect: !need.aspect || !c.supported_aspect_ratios || c.supported_aspect_ratios.includes(need.aspect),
+      length: !need.duration || !durs.length || (Math.min(...durs) <= need.duration && Math.max(...durs) >= need.duration),
+      resolution: !need.resolution || useRes === need.resolution,
+    };
+    const cost = (price ?? Infinity) * (need.duration || 5) + (need.firstFrame ? PRICES.video[m]?.extraImage || 0 : 0);
+    rows.push({ m, fits, cost });
   }
-  return best?.m || VIDEO_MODELS[0];
+  const pick = (ok) => rows.filter(ok).sort((a, b) => a.cost - b.cost)[0]?.m;
+  return (
+    pick((r) => r.fits.frame && r.fits.aspect && r.fits.length && r.fits.resolution) ||
+    pick((r) => r.fits.frame && r.fits.aspect && r.fits.length) ||
+    pick((r) => r.fits.frame && r.fits.aspect) ||
+    pick((r) => r.fits.frame) ||
+    pick(() => true) ||
+    VIDEO_MODELS[0]
+  );
 }
 
 /** Starts a video; `onDone` is awaited by the job runner. Returns the job body (async function). */
 export function videoTask(uid, dir, args, { localFile, ffmpeg, persist }) {
   return async (job) => {
-    const m = args.model || (await cheapestVideoModel());
+    const m =
+      args.model ||
+      (await cheapestVideoModel({ firstFrame: Boolean(args.first_frame_url), aspect: args.aspect_ratio, duration: args.duration, resolution: args.resolution }));
     if (!m || !VIDEO_MODELS.includes(m)) throw new MediaError(`Unknown video model ${m}. Use one of: ${VIDEO_MODELS.join(', ')}`);
     const c = (await videoCaps())[m] || {};
     const durs = (c.supported_durations || []).filter((d) => d > 0);

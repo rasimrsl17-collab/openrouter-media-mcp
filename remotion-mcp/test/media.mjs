@@ -118,6 +118,7 @@ const beforeMusic = maxOf('user-1');
 r = J(await call(c, 'generate_music', { prompt: 'calm piano, instrumental' }));
 assert.equal(r.ok, true, JSON.stringify(r));
 assert.equal(seen.findLast((x) => x.path === '/v1/chat/completions').body.user, undefined);
+assert.equal(seen.findLast((x) => x.path === '/v1/chat/completions').body.model, 'lyria-3-clip-preview'); // cheapest by default
 const music = r.url;
 const mi = J(await call(c, 'get_media_info', { url: music }));
 assert.ok(mi.seconds > 2.5 && mi.has_audio, JSON.stringify(mi));
@@ -186,7 +187,7 @@ ok('not enough credit -> refused; free plan -> refused');
   const m2 = J(await call(c, 'generate_music', { prompt: 'calm piano, instrumental' }));
   assert.equal(m2.ok, true, JSON.stringify(m2));
   const sb = seen.findLast((x) => x.path === '/chat/completions' && x.api === 'or').body;
-  assert.equal(sb.model, 'google/lyria-3-pro-preview');
+  assert.equal(sb.model, 'google/lyria-3-clip-preview'); // the cheapest is the default
   await settle();
   assert.ok(Math.abs(b0 - maxOf('user-1') - 0.075) < 1e-6, String(b0 - maxOf('user-1')));
   ok('MUSIC_VIA=direct: music from OpenRouter, 0.05 x 1.5 = 0.075 charged by the MCP');

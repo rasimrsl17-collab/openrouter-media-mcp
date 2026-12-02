@@ -397,7 +397,8 @@ const tools = {
     schema: z.object({
       prompt: z.string().min(3).max(4000),
       aspect_ratio: z.enum(['9:16', '16:9', '1:1', '4:5', '3:4', '4:3']).default('9:16'),
-      model: z.enum([...media.IMAGE_LITELLM, ...media.IMAGE_DIRECT]).optional().describe('Leave out for the default model'),
+      model: z.enum([...media.IMAGE_LITELLM, ...media.IMAGE_DIRECT]).optional()
+        .describe('Leave out: the cheapest model is used (with reference pictures: the cheapest that accepts them). Name one only if the user asked for it'),
       reference_image_urls: z.array(z.string().url()).max(4).optional()
         .describe('Earlier picture links to keep the same character/product/style (uses a model that accepts references)'),
     }),
@@ -411,7 +412,8 @@ const tools = {
     description: 'Make background music with AI (paid). Describe genre, mood, instruments, tempo; say "instrumental". Returns an mp3 link (music_url of make_video). For long videos make_video loops it; extend_audio makes a longer track.',
     schema: z.object({
       prompt: z.string().min(3).max(2000),
-      model: z.enum(media.MUSIC_LITELLM).optional().describe('Leave out for the default model'),
+      model: z.enum(media.MUSIC_LITELLM).optional()
+        .describe('Leave out: the cheapest (a short clip, looped by make_video for long videos). A "pro" model only if the user asked for a full song'),
     }),
     run: async (a, uid) => {
       const r = await media.generateMusic(uid, mediaDir(uid), a);
@@ -445,7 +447,7 @@ const tools = {
       resolution: z.enum(['360p', '480p', '720p', '1080p']).optional()
         .describe('leave out = the lowest (cheapest, 480p or lower); 720p/1080p only when the user asked for it'),
       model: z.enum(media.VIDEO_MODELS.length ? media.VIDEO_MODELS : ['none']).optional()
-        .describe('leave out = the cheapest model; another one only when the user asked for it'),
+        .describe('leave out = the cheapest model that can do this request (start picture, aspect ratio, length, resolution); another one only when the user asked for it'),
       wait_seconds: z.number().int().min(0).max(WAIT_MAX).default(WAIT_MAX),
     }),
     run: async (a, uid, signal) => {
