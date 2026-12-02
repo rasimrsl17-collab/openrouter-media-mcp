@@ -19,6 +19,7 @@ import { safeDownload } from './egress.js';
 import * as social from './social.js';
 import { EditError, FORMATS, extendAudio, makeVideo, probe } from './editor.js';
 import { WebError, importMedia, readWebsite } from './web.js';
+import * as stock from './stock.js';
 
 const HERE = path.dirname(new URL(import.meta.url).pathname);
 const env = (k, d) => (process.env[k] ?? '').trim() || d;
@@ -90,6 +91,7 @@ const LIMITS = {
   edit: Number(env('EDITS_PER_DAY', '30')),
   post: Number(env('POSTS_PER_DAY', '10')), // social posts per user (free for the user, paid by the site)
   web: Number(env('WEB_READS_PER_DAY', '100')), // pages read + files imported per user
+  stock: Number(env('STOCK_SEARCHES_PER_DAY', '60')), // free stock searches per user (Pixabay allows 100 a minute per key)
 };
 /** Daily counters per user. delta 0: is there room today? 1: count one, -1: give one back. */
 function take(uid, kind, delta) {
@@ -528,6 +530,39 @@ const tools = {
     },
   },
 
+  ...(stock.enabled()
+    ? {
+        find_stock: {
+          description:
+            'FREE real stock video clips or photos (Pixabay) saved into this chat: city, nature, people, office, food, ' +
+            'sport, technology... Use these first for general shots; use AI only for what stock cannot show (the ' +
+            "user's own product/brand, a specific scene). Search words in English. Returns links for make_video scenes.",
+          schema: z.object({
+            query: z.string().min(2).max(100).describe('short English search words, e.g. "city night traffic"'),
+            kind: z.enum(['video', 'photo']).default('video'),
+            orientation: z.enum(['vertical', 'horizontal', 'square', 'any']).default('any')
+              .describe('shape of the video you are making (9:16 = vertical); other shapes are used if too few, and cropped'),
+            count: z.number().int().min(1).max(5).default(2),
+            min_seconds: z.number().min(1).max(120).optional().describe('video: shortest clip length wanted'),
+            max_seconds: z.number().min(1).max(600).optional(),
+            resolution: z.enum(['360p', '480p', '720p', '1080p']).default('480p').describe('480p unless the user asked for more'),
+            page: z.number().int().min(1).max(10).default(1).describe('2, 3... for different results with the same words'),
+          }),
+          run: async (a, uid) => {
+            if (!take(uid, 'stock', 0)) throw new UserError(`Daily limit of stock searches reached (${LIMITS.stock}).`);
+            take(uid, 'stock', 1);
+            const found = await stock.findStock(a, mediaDir(uid));
+            if (!found.length) return { ok: false, results: [], hint: 'Nothing found: try other or fewer English words, or page 2.' };
+            return {
+              ok: true,
+              results: found.map(({ file, ...r }) => ({ url: fileUrl(uid, file), ...r })),
+              source: 'Pixabay (free to use, no credit needed in the video)',
+            };
+          },
+        },
+      }
+    : {}),
+
   import_media: {
     description:
       'Save a picture (png/jpg/webp), video (mp4) or audio (mp3/wav) from a web link into this chat, e.g. a product photo ' +
@@ -607,7 +642,7 @@ function buildServer(uid) {
       const content = [{ type: 'text', text: typeof r === 'string' ? r : JSON.stringify(r, null, 1) }];
       return { content, isError: r?.result?.ok === false || r?.ok === false };
     } catch (err) {
-      if (err instanceof UserError || err instanceof CreditError || err instanceof media.MediaError || err instanceof social.SocialError || err instanceof EditError || err instanceof WebError) return fail(err.message);
+      if (err instanceof UserError || err instanceof CreditError || err instanceof media.MediaError || err instanceof social.SocialError || err instanceof EditError || err instanceof WebError || err instanceof stock.StockError) return fail(err.message);
       console.error('[tool]', req.params.name, err);
       return fail(`${req.params.name} failed: ${err.message}`);
     }

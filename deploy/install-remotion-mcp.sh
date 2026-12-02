@@ -70,6 +70,16 @@ if [ -n "$PFM_KEY" ]; then
   P="$(curl -s -o /dev/null -w '%{http_code}' -H @<(printf 'Authorization: Bearer %s\n' "$PFM_KEY") 'https://api.postforme.dev/v1/social-accounts?limit=1')"
   [ "$P" = 200 ] && echo "Post for Me açarı işləyir" || { red "Post for Me açarı işləmir (HTTP $P)"; exit 1; }
 fi
+# Pixabay (free stock clips/photos): optional; empty = no stock tool. Asked only once; to set it later:
+#   PIX_SET=1 bash deploy/install-remotion-mcp.sh
+PIX_KEY="$(cur_val PIXABAY_API_KEY)"
+if [ -z "$PIX_KEY" ] && [ -z "$(cur_val PIXABAY_ASKED)" ] || [ -n "${PIX_SET:-}" ]; then
+  read -rs -p "Pixabay API açarı (pixabay.com/api/docs, boş burax = stok söndürülür): " PIX_KEY; echo
+fi
+if [ -n "$PIX_KEY" ]; then
+  P="$(curl -s -o /dev/null -w '%{http_code}' -m 20 -K <(printf 'url = "https://pixabay.com/api/videos/?key=%s&q=city&per_page=3"\n' "$PIX_KEY"))"
+  [ "$P" = 200 ] && echo "Pixabay açarı işləyir" || { red "Pixabay açarı işləmir (HTTP $P)"; exit 1; }
+fi
 LITELLM_URL="${LITELLM_URL%/}"
 
 step "1/5 LiteLLM yoxlanılır"
@@ -111,6 +121,9 @@ umask 077
   echo "OPENROUTER_API_KEY=$OR_KEY"
   echo "POSTFORME_API_KEY=$PFM_KEY"
   echo "POSTFORME_ASKED=1"
+  echo "PIXABAY_API_KEY=$PIX_KEY"
+  echo "PIXABAY_ASKED=1"
+  echo "STOCK_SEARCHES_PER_DAY=$(pick STOCK_SEARCHES_PER_DAY '' 60)"
   echo "SMOKE_USER_ID=$SMOKE_ID"
   echo "POSTS_PER_DAY=$(pick POSTS_PER_DAY '' 10)"
   echo "LITELLM_URL=$LITELLM_URL"

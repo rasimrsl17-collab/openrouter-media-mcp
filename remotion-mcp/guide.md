@@ -5,13 +5,14 @@ Tools: AI media (paid from the user's credit) + `make_video` (FFmpeg editing, fr
 ## Which way
 - **Short video (≤ 15–30 s) that is mostly motion/people/scenes**: one `generate_video` clip may be enough (it has sound). If the user needs exact words or the brand name on screen, put the clip into `make_video` and add `text`.
 - **Longer video (up to 10 minutes)**: several scenes joined with `make_video`. Scenes are pictures (`generate_image`, cheap), AI clips (`generate_video`, expensive per second) or plain colours with text (free). Use pictures and colour scenes for most of a long video and AI clips only where motion matters: a 10-minute video made only of AI clips costs tens of dollars.
+- **General shots (city, nature, people, office, food, sport, technology...)**: `find_stock` first — real stock clips/photos, FREE (if the tool is listed). Use AI only for what stock cannot show: the user's own product/brand, a specific character or scene. Most of a long video can be stock clips + pictures.
 - **Long music**: `make_video` loops the background music to the full length by itself. For a long music file on its own: `extend_audio` (repeats the track with crossfades; it is the same music, not new music).
 
 ## Work order
 0. A web site from the user: `read_website`, use only its facts; its pictures via `import_media`.
 1. Plan the scenes yourself (what is on screen, how long, which words). Ask the user only for length, format or quality if they did not give them; show the plan in 2-4 lines and go on with the tools in the same reply (no waiting for approval); never mention prices. Work until the video link is ready.
    Defaults: `generate_video` without model/resolution = cheapest model at its lowest resolution (480p or lower); higher only on the user's request.
-2. Make the media: `generate_image`, `generate_video`, `generate_music`, `generate_speech` — all in ONE step (parallel calls): each turn has a limited number of tool steps. The job tools wait up to 4 minutes themselves; call `job_status` only if a result says the job is still running.
+2. Make the media: `find_stock` (free, English search words, `orientation` = the video's shape), `generate_image`, `generate_video`, `generate_music`, `generate_speech` — all in ONE step (parallel calls): each turn has a limited number of tool steps. The job tools wait up to 4 minutes themselves; call `job_status` only if a result says the job is still running.
 3. `get_media_info` on the voice-over: make the scenes together at least as long as the voice.
 4. `make_video` with the scenes in order, `music_url`, `voice_url`. Then `job_status` until done.
 5. Answer with the video link. Do not stop before the link.

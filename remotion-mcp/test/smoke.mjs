@@ -123,6 +123,14 @@ await step('read_website + import_media', async () => {
   await check(im.url, { video: true });
   return w.title;
 });
+await step('find_stock (free Pixabay clip)', async () => {
+  const tools = (await c.listTools()).tools.map((t) => t.name);
+  if (!tools.includes('find_stock')) return 'no Pixabay key on this server - skipped';
+  const r = await call('find_stock', { query: 'city night', orientation: 'vertical', count: 1 });
+  assert.ok(r.ok && r.results.length, JSON.stringify(r));
+  await check(r.results[0].url, { video: true });
+  return `${r.results[0].width}x${r.results[0].height}, ${r.results[0].seconds} s`;
+});
 await step('credit taken from the balance', async () => {
   await new Promise((r) => setTimeout(r, 15_000)); // speech real cost and balance updates arrive a little later
   const s = await call('credit_status', {});
