@@ -55,6 +55,18 @@ async function download(url, dir, ext) {
   }
 }
 
+// Relevance: Pixabay ranks by popularity and returns loosely related results. A result is kept only if its tags
+// contain at least half of the search words (word stems: city ~ cities, laptop ~ laptops), best match first.
+const STOP = new Set(['the', 'and', 'with', 'for', 'from', 'into', 'over', 'under', 'near', 'its', 'his', 'her', 'their', 'a', 'an', 'of', 'in', 'on', 'at', 'to', 'by', 'up']);
+const words = (s) => String(s).toLowerCase().split(/[^a-z0-9]+/).filter((w) => w.length >= 3 && !STOP.has(w));
+const stem = (w) => w.replace(/(ies|es|s|ing|ed)$/, '').slice(0, 6);
+export function relevance(query, tags) {
+  const q = [...new Set(words(query).map(stem))];
+  if (!q.length) return 1;
+  const t = new Set(words(tags).map(stem));
+  return q.filter((w) => t.has(w)).length / q.length;
+}
+
 const SHORT = { '360p': 360, '480p': 480, '720p': 720, '1080p': 1080 };
 const fits = (w, h, o) => o === 'any' || (o === 'vertical' ? h > w : o === 'horizontal' ? w > h : Math.abs(w - h) <= Math.max(w, h) * 0.2);
 
@@ -82,7 +94,11 @@ export async function findStock({ query, kind = 'video', orientation = 'any', co
       kind === 'photo'
         ? await api('photo', { ...base, image_type: 'photo', ...(shape === 'vertical' || shape === 'horizontal' ? { orientation: shape } : {}) })
         : await api('video', { ...base, video_type: 'film' });
-    for (const h of data.hits || []) {
+    const ranked = (data.hits || [])
+      .map((h, i) => ({ h, i, r: relevance(query, h.tags) }))
+      .filter((x) => x.r >= 0.5)
+      .sort((a, b) => b.r - a.r || a.i - b.i);
+    for (const { h, r } of ranked) {
       if (results.length >= count) break;
       if (seen.has(h.id)) continue;
       let link, ext, info;
@@ -104,7 +120,7 @@ export async function findStock({ query, kind = 'video', orientation = 'any', co
       seen.add(h.id);
       try {
         const file = await download(link, dir, ext);
-        results.push({ file, ...info, ...(shape !== orientation ? { other_shape: true } : {}), tags: h.tags, author: h.user, page: h.pageURL });
+        results.push({ file, ...info, ...(shape !== orientation ? { other_shape: true } : {}), tags: h.tags, match: +r.toFixed(2), author: h.user, page: h.pageURL });
       } catch {}
     }
   }

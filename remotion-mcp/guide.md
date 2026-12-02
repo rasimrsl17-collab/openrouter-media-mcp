@@ -5,7 +5,7 @@ Tools: AI media (paid from the user's credit) + `make_video` (FFmpeg editing, fr
 ## Which way
 - **Short video (≤ 15–30 s) that is mostly motion/people/scenes**: one `generate_video` clip may be enough (it has sound). If the user needs exact words or the brand name on screen, put the clip into `make_video` and add `text`.
 - **Longer video (up to 10 minutes)**: several scenes joined with `make_video`. Scenes are pictures (`generate_image`, cheap), AI clips (`generate_video`, expensive per second) or plain colours with text (free). Use pictures and colour scenes for most of a long video and AI clips only where motion matters: a 10-minute video made only of AI clips costs tens of dollars.
-- **General shots (city, nature, people, office, food, sport, technology...)**: `find_stock` first — real stock clips/photos, FREE (if the tool is listed). Use AI only for what stock cannot show: the user's own product/brand, a specific character or scene. Most of a long video can be stock clips + pictures.
+- **Stock or AI, per scene**: `find_stock` (free) only when the scene is a common real-world shot (people, places, nature, food, work, devices in hands, emotions) — search the concrete subject + action in 2–4 English words, and keep a result only if its `tags` show that subject. Never stock for the user's own product/app/brand/screen, a named place or person, or an abstract idea: use the user's own pictures, an AI picture, or a colour scene with text. Never add an unrelated clip to fill time.
 - **Long music**: `make_video` loops the background music to the full length by itself. For a long music file on its own: `extend_audio` (repeats the track with crossfades; it is the same music, not new music).
 
 ## Work order

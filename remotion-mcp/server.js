@@ -534,9 +534,10 @@ const tools = {
     ? {
         find_stock: {
           description:
-            'FREE real stock video clips or photos (Pixabay) saved into this chat: city, nature, people, office, food, ' +
-            'sport, technology... Use these first for general shots; use AI only for what stock cannot show (the ' +
-            "user's own product/brand, a specific scene). Search words in English. Returns links for make_video scenes.",
+            'FREE real stock video clips or photos (Pixabay) saved into this chat, for common real-world shots: people, ' +
+            'places, nature, food, work, devices in hands, emotions. Search the concrete subject + action in 2-4 English ' +
+            "words. Only results whose tags contain the search words are returned; still check `tags` fit the scene. " +
+            "Not for the user's own product/app/brand/screen, named places/people or abstract ideas. Returns links for make_video scenes.",
           schema: z.object({
             query: z.string().min(2).max(100).describe('short English search words, e.g. "city night traffic"'),
             kind: z.enum(['video', 'photo']).default('video'),

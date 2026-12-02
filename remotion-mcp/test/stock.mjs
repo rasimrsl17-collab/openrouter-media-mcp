@@ -31,7 +31,8 @@ const vid = (id, w, h, file, duration) => ({
 fake.get('/api/videos/', (req, res) => {
   calls.push(req.query);
   if (req.query.key !== 'pix-test') return res.status(400).send('[ERROR 400] "key" is invalid');
-  res.json({ total: 3, totalHits: 3, hits: [vid(1, 640, 360, 'h360.mp4', 12), vid(2, 960, 540, 'h540.mp4', 40), vid(3, 540, 960, 'v540.mp4', 8)] });
+  const off = { ...vid(4, 540, 960, 'v540.mp4', 6), tags: 'flower, garden, spring' }; // popular but unrelated
+  res.json({ total: 4, totalHits: 4, hits: [off, vid(1, 640, 360, 'h360.mp4', 12), vid(2, 960, 540, 'h540.mp4', 40), vid(3, 540, 960, 'v540.mp4', 8)] });
 });
 fake.get('/api/', (req, res) => {
   calls.push(req.query);
@@ -75,7 +76,8 @@ assert.equal(r.j.results[0].height, 960, 'the vertical clip comes first');
 assert.ok(!r.text.includes('pix-test'), 'key must not be shown');
 assert.equal(calls.at(-1).key, 'pix-test');
 assert.equal(calls.at(-1).safesearch, 'true');
-ok('vertical asked -> the vertical clip; key sent to Pixabay, not shown to the agent; safe search on');
+assert.notEqual(r.j.results[0].tags, 'flower, garden, spring');
+ok('unrelated popular clip (tags without the search words) skipped; vertical asked -> the vertical clip; key sent to Pixabay, not shown to the agent; safe search on');
 
 const api0 = calls.length;
 r = await call(c, 'find_stock', { query: 'city night', orientation: 'vertical', count: 3, max_seconds: 30 });
