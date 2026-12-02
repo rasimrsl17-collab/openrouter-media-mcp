@@ -95,6 +95,8 @@ assert.equal(r.ok, true);
 assert.ok((await fetch(r.url)).ok);
 const voice = r.url;
 assert.equal(r.voice, 'Kore');
+assert.ok(r.url.endsWith('.wav'), r.url);
+assert.equal(seen.findLast((x) => x.path === '/audio/speech').body.response_format, 'wav');
 await new Promise((res) => setTimeout(res, 3500)); // the real cost is read from OpenRouter after the call
 await settle();
 assert.ok(Math.abs(beforeSpeech - maxOf('user-1') - 0.0021 * 1.5) < 1e-6, String(beforeSpeech - maxOf('user-1')));

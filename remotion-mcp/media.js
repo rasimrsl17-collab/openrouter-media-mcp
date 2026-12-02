@@ -224,26 +224,36 @@ export async function generateSpeech(uid, dir, { text, voice, model }) {
   const cost = Math.max(0.001, (text.length / 1000) * (PRICES.speechHoldPer1kChars[m] ?? EST.ttsPer1k));
   const release = await hold(uid, cost * MARKUP, { direct: true });
   try {
-    const body = { model: m, input: text, response_format: 'mp3' };
+    // Gemini TTS gives only pcm/wav; mp3 for the others
+    const body = { model: m, input: text, response_format: m.startsWith('google/gemini') ? 'wav' : 'mp3' };
     const v = voice || DEFAULT_VOICE;
     if (v) body.voice = v;
-    let res = await or('/audio/speech', { method: 'POST', body });
-    if (res.status === 400) {
-      // unknown or missing voice: retry once with a voice this model lists
-      const msg = await errorText(res);
-      if (!/voice/i.test(msg)) throw new MediaError(`Speech failed (${m}): ${msg}`);
-      const voices = await speechVoices(m);
-      const pickVoice = voices.find((x) => x !== body.voice);
-      if (!pickVoice) throw new MediaError(`Speech failed (${m}): ${msg}`);
-      body.voice = pickVoice;
+    // some providers refuse mp3 (Gemini: pcm, wav) or need a voice from their list: fix that and ask again (twice at most)
+    let res;
+    for (let tries = 0; ; tries++) {
       res = await or('/audio/speech', { method: 'POST', body });
+      if (res.status !== 400 || tries >= 2) break;
+      const msg = await errorText(res);
+      if (/response_format/i.test(msg) && body.response_format !== 'wav' && /wav/i.test(msg)) {
+        body.response_format = 'wav';
+        continue;
+      }
+      if (/voice/i.test(msg)) {
+        const pickVoice = (await speechVoices(m)).find((x) => x !== body.voice);
+        if (pickVoice) {
+          body.voice = pickVoice;
+          continue;
+        }
+      }
+      throw new MediaError(`Speech failed (${m}): ${msg}`);
     }
     if (!res.ok) throw new MediaError(`Speech failed (${m}): ${await errorText(res)}`);
     const bytes = Buffer.from(await res.arrayBuffer());
     const genId = res.headers.get('x-generation-id');
     charge(uid, cost * MARKUP, { direct: true }); // the hold becomes a charge now, corrected to the real cost below
     settleSpeech(uid, m, genId, cost, text.length);
-    return { file: save(dir, bytes, 'audio/mpeg', 'voice'), model: m, voice: body.voice || null };
+    const type = body.response_format === 'wav' ? 'audio/wav' : 'audio/mpeg';
+    return { file: save(dir, bytes, type, 'voice'), model: m, voice: body.voice || null };
   } finally {
     release();
   }

@@ -44,6 +44,8 @@ or.get('/models', (_q, res) => res.json({ data: [{ id: 'google/gemini-3.8-flash-
 or.get('/generation', (req, res) => (req.query.id === 'gen-tts-1' ? res.json({ data: { id: 'gen-tts-1', total_cost: 0.0021 } }) : res.status(404).json({ error: 'no' })));
 or.post('/audio/speech', (req, res) => {
   seen.push({ api: 'or', path: '/audio/speech', body: req.body });
+  if (req.body.model.startsWith('google/gemini') && req.body.response_format === 'mp3')
+    return res.status(400).json({ error: { message: 'response_format "mp3" is not supported by this provider. Supported: pcm, wav.' } });
   if (!req.body.voice) return res.status(400).json({ error: { message: 'voice is required for this model' } });
   res.set('x-generation-id', 'gen-tts-1').type('audio/mpeg').send(MP3);
 });
