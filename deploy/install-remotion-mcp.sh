@@ -109,8 +109,10 @@ umask 077
   echo "ESTIMATE_TTS_USD_PER_1K_CHARS=$(pick ESTIMATE_TTS_USD_PER_1K_CHARS ESTIMATE_TTS_USD_PER_1K_CHARS 0.03)"
   echo "ESTIMATE_MUSIC_USD=$(pick ESTIMATE_MUSIC_USD ESTIMATE_MUSIC_USD 0.08)"
   echo "DIRECT_USD_PER_DAY=$(pick DIRECT_USD_PER_DAY '' 30)"
-  echo "RENDER_PARALLEL=$(pick RENDER_PARALLEL '' 2)"
-  echo "REMOTION_CONCURRENCY=$(pick REMOTION_CONCURRENCY '' 2)"
+  # speed: one video at a time with all the CPU (set RENDER_PARALLEL / REMOTION_CONCURRENCY when running this
+  # script to change it; empty concurrency = CPUs - 1)
+  echo "RENDER_PARALLEL=${RENDER_PARALLEL:-1}"
+  echo "REMOTION_CONCURRENCY=${REMOTION_CONCURRENCY:-}"
   echo "RENDER_MAX_SECONDS=$(pick RENDER_MAX_SECONDS '' 180)" # longest Remotion video (not the AI clip length)
   echo "RENDERS_PER_DAY=$(pick RENDERS_PER_DAY '' 20)"
 } > "$ENVF.new"
@@ -139,7 +141,7 @@ docker build -t "$NAME" "$REPO/remotion-mcp"
 NET="$(docker inspect "$API_CONTAINER" --format '{{range $k, $v := .NetworkSettings.Networks}}{{$k}} {{end}}' | awk '{print $1}')"
 docker rm -f "$NAME" >/dev/null 2>&1 || true
 docker run -d --init --name "$NAME" --network "$NET" --env-file "$ENVF" \
-  --memory "$MEM" --cpus "${CPUS:-3}" --shm-size 1g -v remotion-data:/data/remotion --restart unless-stopped "$NAME" >/dev/null
+  --memory "$MEM" ${CPUS:+--cpus "$CPUS"} --shm-size 1g -v remotion-data:/data/remotion --restart unless-stopped "$NAME" >/dev/null
 OK=no
 for i in $(seq 1 30); do
   if docker exec "$NAME" node -e "fetch('http://127.0.0.1:3700/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))" 2>/dev/null; then OK=yes; break; fi

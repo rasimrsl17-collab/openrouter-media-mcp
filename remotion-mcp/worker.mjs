@@ -197,6 +197,8 @@ try {
     codec: 'h264',
     outputLocation: job.out,
     concurrency: job.concurrency || 2,
+    x264Preset: 'veryfast', // encoding several times faster than the default 'medium'; same look, slightly larger file
+    scale: job.scale || 1, // 0.5 = draft: a quarter of the pixels
     browserExecutable,
     chromiumOptions,
     timeoutInMilliseconds: 60000,
@@ -209,7 +211,8 @@ try {
       }
     },
   }).catch((err) => done({ ok: false, stage: 'render', error: short(err), browser_log: logs.slice(-15) }));
-  done({ ok: true, file: job.out, seconds: +(comp.durationInFrames / comp.fps).toFixed(2), width: comp.width, height: comp.height });
+  const sc = job.scale || 1;
+  done({ ok: true, file: job.out, seconds: +(comp.durationInFrames / comp.fps).toFixed(2), width: Math.round(comp.width * sc), height: Math.round(comp.height * sc) });
 } catch (err) {
   done({ ok: false, error: short(err), browser_log: logs.slice(-15) });
 }

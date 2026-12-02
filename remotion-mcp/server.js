@@ -24,8 +24,9 @@ const SECRET = env('MCP_SHARED_SECRET', '');
 const DATA_DIR = path.resolve(env('DATA_DIR', '/data/remotion'));
 const PUBLIC = env('PUBLIC_BASE_URL', `http://localhost:${PORT}`).replace(/\/+$/, '');
 const BASE = path.resolve(env('REMOTION_BASE', path.join(HERE, 'remotion-base')));
-const RENDER_PARALLEL = Number(env('RENDER_PARALLEL', '2'));
-const CONCURRENCY = Number(env('REMOTION_CONCURRENCY', '2'));
+// one video at a time with all the CPU finishes each video sooner than two sharing it
+const RENDER_PARALLEL = Number(env('RENDER_PARALLEL', '1'));
+const CONCURRENCY = Number(env('REMOTION_CONCURRENCY', String(Math.max(1, Math.min(4, os.cpus().length - 1)))));
 const MAX_SECONDS = Number(env('RENDER_MAX_SECONDS', '180'));
 const MAX_SIDE = Number(env('MAX_SIDE', '1920'));
 const RENDER_TIMEOUT = Number(env('RENDER_TIMEOUT_SECONDS', '1800')) * 1000;
@@ -399,7 +400,9 @@ function view(job) {
         : 'Fix the error with write_files, then check_project. Do not answer the user yet.';
     } else if (mode === 'render') {
       v.next = ok
-        ? 'Done. Now answer the user with result.url.'
+        ? job.spec.scale === 0.5
+          ? 'Draft done (half size). Check it, fix if needed, then render_video with draft: false for the final video. Do not answer the user yet.'
+          : 'Done. Now answer the user with result.video.'
         : 'Fix the error with write_files + check_project, then render_video again (at most 2 tries).';
     }
   }
@@ -614,19 +617,22 @@ const tools = {
   },
 
   render_video: {
-    description: 'Render the composition to an mp4 (H.264). Returns the video link, or job_id: then call job_status until done.',
+    description:
+      'Render the composition to an mp4 (H.264). Returns the video link, or job_id: then call job_status until done. ' +
+      'draft: true renders at half size (about 3-4x faster) to check timing and motion; the final video is draft: false.',
     schema: z.object({
       project_id: z.string(),
       composition: z.string().regex(/^[A-Za-z0-9-]{1,64}$/, 'letters, digits and - only').default('Main'),
+      draft: z.boolean().default(false).describe('half size, faster; not the final video'),
       wait_seconds: z.number().int().min(0).max(WAIT_MAX).default(240),
     }),
     run: async (a, uid, signal) => {
       const dir = projectDir(uid, a.project_id);
       if (!takeRender(uid, 0)) throw new UserError(`Daily render limit reached (${RENDERS_PER_DAY}).`);
-      const out = path.join(dir, 'out', `${a.composition}-${Date.now()}.mp4`);
+      const out = path.join(dir, 'out', `${a.composition}${a.draft ? '-draft' : ''}-${Date.now()}.mp4`);
       await untilIdle(uid, signal); // a job still running for this user: wait for it instead of failing
-      const job = startJob(uid, dir, { mode: 'render', project: dir, composition: a.composition, out }, (r) =>
-        r.ok ? { ok: true, video: fileUrl(uid, out), seconds: r.seconds, size: `${r.width}x${r.height}` } : r,
+      const job = startJob(uid, dir, { mode: 'render', project: dir, composition: a.composition, out, scale: a.draft ? 0.5 : 1 }, (r) =>
+        r.ok ? { ok: true, video: fileUrl(uid, out), seconds: r.seconds, size: `${r.width}x${r.height}`, draft: !!a.draft } : r,
       );
       takeRender(uid, 1);
       // a render that fails because of the code (before rendering frames) does not count; one that fails or is

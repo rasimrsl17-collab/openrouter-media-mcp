@@ -47,6 +47,13 @@ Installed packages (nothing else can be imported): `remotion`, `react`, `@remoti
 - Get exact lengths of voice/music/clips with `get_media_info`, then set `durationInFrames` from them.
 - `credit_status` shows the remaining credit. If a tool says credit is not enough, tell the user and stop.
 
+## Render speed (the server has no GPU: every frame is drawn by the CPU)
+- Avoid `filter: blur()`, `backdrop-filter` and large `box-shadow`/`text-shadow` on big or full-screen layers: each costs a lot per frame. For a soft background use a `radial-gradient` instead of blurring; for depth of field blur only small elements, or use a static blurred image.
+- Do not redraw noise/grain each frame (canvas or SVG `feTurbulence`); use one static grain image with low opacity, moved with `transform`.
+- Animate with `transform` and `opacity` only; do not animate `width`, `height`, `top`, `left`, `filter`.
+- Keep the layer count low: hide elements outside their scene with `<Sequence>` instead of keeping them at opacity 0.
+- `render_video` with `draft: true` renders at half size, 3-4x faster: use it only when the user asks for a quick look; the final answer is a `draft: false` video.
+
 ## Work order
 1. Make the AI media you need (pictures, clips, voice, music) → `create_project` → 2. `write_files` (Root.tsx + scenes) → 3. `check_project`; fix every error it reports
 → 4. `render_still` on 2–3 frames and look at them; fix layout problems → 5. `render_video`
