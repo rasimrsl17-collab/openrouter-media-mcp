@@ -27,7 +27,7 @@ const video = list('VIDEO_MODELS', e.ALLOWED_VIDEO_MODELS);
   console.log('\n== Video (qiymət saniyə başına, USD; "cents_" olanlar sentdir)');
   for (const id of video) {
     const m = vids.find((v) => v.id === id);
-    console.log(m ? `${id}: ${JSON.stringify(m.pricing)}` : `${id}: TAPILMADI`);
+    console.log(m ? `${id}: ${JSON.stringify(m.pricing_skus || m.pricing)}` : `${id}: TAPILMADI`);
   }
 })().catch((err) => console.log('ERR', err.message));
 JS

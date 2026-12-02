@@ -18,6 +18,8 @@ export const PRICES = {
     'bytedance/seedance-2.0-mini': { '480p': 0.03363, '720p': 0.0756, '1080p': 0.1701, '4K': 0.6804 },
     'google/veo-3.1-lite': { '720p': 0.05, '1080p': 0.08 },
     'alibaba/wan-3.0': { '480p': 0.0476, '720p': 0.098, '1080p': 0.196 },
+    // OpenRouter pricing_skus, with audio (the model always makes audio)
+    'google/gemini-omni-1.2-flash': { '360p': 0.023172, '720p': 0.069504, '1080p': 0.104256, '4K': 0.208512 },
   },
   // per song
   music: { 'lyria-3-clip-preview': 0.04, 'lyria-3-pro-preview': 0.08, 'google/lyria-3-clip-preview': 0.04, 'google/lyria-3-pro-preview': 0.08 },

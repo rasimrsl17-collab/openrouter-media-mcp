@@ -112,7 +112,12 @@ umask 077
   echo "IMAGE_MODELS_DIRECT=$(pick IMAGE_MODELS_DIRECT '' 'black-forest-labs/flux-3-image-klein')"
   echo "MUSIC_MODELS_LITELLM=$(pick MUSIC_MODELS_LITELLM '' 'lyria-3-pro-preview,lyria-3-clip-preview')"
   echo "MUSIC_VIA=$(pick MUSIC_VIA '' litellm)"
-  echo "VIDEO_MODELS=$(pick VIDEO_MODELS ALLOWED_VIDEO_MODELS)"
+  # video models: the saved list, plus models added later (each is added once; remove one with VIDEO_MODELS=... )
+  VM="${VIDEO_MODELS:-$(pick VIDEO_MODELS ALLOWED_VIDEO_MODELS)}"
+  for add in google/gemini-omni-1.2-flash; do
+    case ",$VM," in *",$add,"*) ;; *) VM="${VM:+$VM,}$add" ;; esac
+  done
+  echo "VIDEO_MODELS=$VM"
   # speech: Gemini 3.8 Flash TTS (ElevenLabs removed 2026-12-02); set TTS_MODELS when running this script to change
   echo "TTS_MODELS=${TTS_MODELS:-google/gemini-3.8-flash-tts}"
   echo "DEFAULT_TTS_VOICE=${DEFAULT_TTS_VOICE:-Kore}" # a Gemini voice (the old ElevenLabs voice name would not fit)
