@@ -49,6 +49,7 @@ try {
 }
 fs.mkdirSync(DATA_DIR, { recursive: true });
 fs.chmodSync(DATA_DIR, 0o700);
+fs.rmSync(path.join(DATA_DIR, 'tmp'), { recursive: true, force: true }); // work folders left by a stopped edit
 initBudget(DATA_DIR);
 for (const f of ['ledger.json', 'counts.json', 'videos.json', 'usage.jsonl']) {
   try {
@@ -331,7 +332,7 @@ const tools = {
       const job = startEdit(uid, 'edit', (job) =>
         makeVideo({
           scenes, format: a.format, fade: a.fade, music, musicVolume: a.music_volume, voice, voiceStart: a.voice_start, out,
-          work: path.join(os.tmpdir(), `edit-${job.id}`), signal: job.abort.signal, onProgress: (p) => (job.progress = p),
+          work: path.join(DATA_DIR, 'tmp', `edit-${job.id}`) /* same disk as the output */, signal: job.abort.signal, onProgress: (p) => (job.progress = p),
         }).then((r) => ({ ok: true, url: fileUrl(uid, r.file), seconds: r.seconds, size: `${r.width}x${r.height}` })),
       );
       job.files = [...scenes.map((s) => s.file).filter(Boolean), music, voice].filter(Boolean);

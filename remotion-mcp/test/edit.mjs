@@ -107,6 +107,14 @@ assert.ok(info.streams.some((s) => s.codec_type === 'audio'));
 assert.ok(Math.abs(Number(info.format.duration) - 9) < 0.3, info.format.duration);
 ok(`colour + picture + clip (cut from 1 s) + text + music + voice -> 9 s 1080x1920 with sound in ${((Date.now() - t0) / 1000).toFixed(1)} s`);
 
+// without music and voice (the joined file is moved, possibly across file systems: temp dir vs data volume)
+r = await call(A, 'make_video', { format: '16:9', scenes: [{ color: '#101a2b', seconds: 2, text: 'Başlıq' }, { url: url('alice', 'img-1.webp'), seconds: 2 }], wait_seconds: 60 });
+j = await until(A, r.j);
+assert.equal(j.state, 'done', JSON.stringify(j));
+assert.equal((await fetch(j.result.url)).status, 200);
+assert.equal(j.result.size, '1920x1080');
+ok('video without music/voice (16:9) is saved');
+
 r = await call(B, 'make_video', { scenes: [{ url: url('alice', 'img-1.webp') }] });
 assert.ok(r.err && /not a file made in this chat/.test(r.err), r.err);
 r = await call(A, 'make_video', { scenes: [{ url: 'https://example.com/a.png' }] });
@@ -133,8 +141,8 @@ j = await until(A, c.j);
 assert.equal(j.state, 'cancelled', JSON.stringify(j));
 ok('a long edit can be cancelled');
 
-// daily limit: 6 per day in this test: 1 used, the cancelled one given back, 5 more
-for (let i = 0; i < 5; i++) await until(A, (await call(A, 'make_video', { scenes: [{ color: '#111111', seconds: 0.5 }], wait_seconds: 30 })).j);
+// daily limit: 6 per day in this test: 2 used, the cancelled one given back, 4 more
+for (let i = 0; i < 4; i++) await until(A, (await call(A, 'make_video', { scenes: [{ color: '#111111', seconds: 0.5 }], wait_seconds: 30 })).j);
 r = await call(A, 'make_video', { scenes: [{ color: '#111111', seconds: 0.5 }] });
 assert.ok(r.err && /Daily limit of edited videos/.test(r.err), r.err);
 ok('daily limit of edits');

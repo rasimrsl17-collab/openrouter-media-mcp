@@ -58,6 +58,17 @@ function ff(args, { signal, timeoutMs = 30 * 60_000 } = {}) {
   });
 }
 
+/** rename, or copy + delete when the two paths are on different disks (EXDEV: temp dir vs data volume). */
+function moveFile(from, to) {
+  try {
+    fs.renameSync(from, to);
+  } catch (err) {
+    if (err.code !== 'EXDEV') throw err;
+    fs.copyFileSync(from, to);
+    fs.rmSync(from, { force: true });
+  }
+}
+
 const isImage = (f) => /\.(png|jpe?g|webp)$/i.test(f);
 const isVideo = (f) => /\.(mp4|mov|webm)$/i.test(f);
 
@@ -148,7 +159,7 @@ export async function makeVideo({ scenes, format = '9:16', fade = true, music, m
     onProgress(90);
 
     // 3. music (looped to the full length, fading out) and voice over the scene sound
-    if (!music && !voice) fs.renameSync(joined, out);
+    if (!music && !voice) moveFile(joined, out);
     else {
       const args = ['-i', joined];
       const mix = ['[0:a]volume=1[a0]'];
