@@ -92,14 +92,17 @@ function spend(user, usd) {
 }
 ll.post('/v1/images/generations', mediaKey, (req, res) => {
   seen.push({ api: 'litellm', path: '/v1/images/generations', body: req.body });
-  const err = spend(req.body.user, 0.007);
-  if (err) return res.status(400).json({ error: { message: err } });
+  // like the real LiteLLM with OpenRouter pictures: `user` is refused
+  if (req.body.user) return res.status(400).json({ error: { message: "litellm.UnsupportedParamsError: `user` is not supported by openrouter" } });
   res.set('x-litellm-response-cost', '0.007').json({ data: [{ b64_json: IMG }], usage: { cost: 0.007 } });
 });
 ll.post('/v1/chat/completions', mediaKey, (req, res) => {
   seen.push({ api: 'litellm', path: '/v1/chat/completions', body: req.body });
-  const err = spend(req.body.user, 0.04);
-  if (err) return res.status(400).json({ error: { message: err } });
+  // with `user` LiteLLM would charge the customer too (a second charge): the MCP must not send it
+  if (req.body.user) {
+    const err = spend(req.body.user, 0.04);
+    if (err) return res.status(400).json({ error: { message: err } });
+  }
   res.type('text/event-stream');
   const b64 = MP3.toString('base64');
   for (let i = 0; i < b64.length; i += 4000) res.write(`data: ${JSON.stringify({ choices: [{ delta: { audio: { data: b64.slice(i, i + 4000) } } }] })}\n\n`);

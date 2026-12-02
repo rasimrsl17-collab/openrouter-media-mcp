@@ -26,6 +26,7 @@ async function startServer() {
   srv = spawn(process.execPath, ['server.js'], { env, stdio: ['ignore', 'pipe', 'pipe'] });
   srv.stdout.on('data', (d) => (log += d));
   srv.stderr.on('data', (d) => (log += d));
+process.on('exit', (c) => { if (c) console.log('--- server log ---\n' + log.slice(-2500)); });
   for (let i = 0; i < 50 && !log.includes('listening'); i++) await new Promise((r) => setTimeout(r, 100));
 }
 await startServer();
@@ -60,15 +61,15 @@ ok('tools: ' + names.length);
 let r = J(await call(c, 'generate_image', { prompt: 'a red apple', aspect_ratio: '9:16' }));
 assert.equal(r.ok, true, JSON.stringify(r));
 let s = seen.findLast((x) => x.path === '/v1/images/generations');
-assert.equal(s.body.user, 'user-1');
+assert.equal(s.body.user, undefined);
 assert.equal(s.body.model, 'recraft-v4.1-flash-v2');
 assert.deepEqual(s.body.image_config, { aspect_ratio: '9:16' });
 assert.equal((await fetch(r.url)).headers.get('content-type'), 'image/png');
 const pic = r.url;
 await settle();
-assert.equal(customers.get('user-1').spend, 0.007);
-assert.ok(Math.abs(maxOf('user-1') - (2 - 0.0035)) < 1e-6, String(maxOf('user-1')));
-ok(`picture via LiteLLM with user id; LiteLLM spend 0.007 + markup 0.0035 charged; link serves png`);
+assert.equal(customers.get('user-1').spend, 0);
+assert.ok(Math.abs(maxOf('user-1') - (2 - 0.0105)) < 1e-6, String(maxOf('user-1')));
+ok(`picture via LiteLLM without user id; 0.007 x 1.5 = 0.0105 charged by the MCP; link serves png`);
 
 // picture direct (Flux 3 Klein): charged cost x 1.5 = 0.045
 const before = maxOf('user-1');
@@ -94,13 +95,18 @@ const voice = r.url;
 assert.equal(r.voice, 'George');
 ok('speech (direct), missing voice -> retried with a listed voice ' + JSON.stringify({ voice: r.voice, cost: r.cost_usd }));
 
+await settle();
+const beforeMusic = maxOf('user-1');
 r = J(await call(c, 'generate_music', { prompt: 'calm piano, instrumental' }));
 assert.equal(r.ok, true, JSON.stringify(r));
-assert.equal(seen.findLast((x) => x.path === '/v1/chat/completions').body.user, 'user-1');
+assert.equal(seen.findLast((x) => x.path === '/v1/chat/completions').body.user, undefined);
 const music = r.url;
 const mi = J(await call(c, 'get_media_info', { url: music }));
 assert.ok(mi.seconds > 2.5 && mi.has_audio, JSON.stringify(mi));
-ok('music through LiteLLM (streamed audio) ' + JSON.stringify(mi));
+await settle();
+assert.ok(Math.abs(beforeMusic - maxOf('user-1') - 0.06) < 1e-6, String(beforeMusic - maxOf('user-1')));
+assert.equal(customers.get('user-1').spend, 0);
+ok('music through LiteLLM (streamed audio), 0.04 x 1.5 = 0.06 charged once by the MCP ' + JSON.stringify(mi));
 
 let v = J(await call(c, 'generate_video', { prompt: 'waves', first_frame_url: pic, duration: 5, wait_seconds: 2 }));
 assert.ok(['running', 'done'].includes(v.state), JSON.stringify(v));
@@ -179,9 +185,10 @@ ok('not enough credit -> refused; free plan -> refused');
   for (let i = 0; i < 30 && customers.get('tier-a').budget_id === 'paid-tier'; i++) await new Promise((x) => setTimeout(x, 200));
   assert.notEqual(customers.get('tier-a').budget_id, 'paid-tier');
   assert.ok(Math.abs(maxOf('tier-a') - (5 - 0.045)) < 1e-6, String(maxOf('tier-a')));
-  assert.equal(budgets.get(customers.get('tier-a').budget_id).budget_duration, '30d');
+  // the reset period is not copied: a reset would give back the media spend as well
+  assert.equal(budgets.get(customers.get('tier-a').budget_id).budget_duration ?? null, null);
   assert.equal(maxOf('tier-b'), 5);
-  ok('shared budget row: the user got an own row (5 -> 4.955, 30d kept); the other user on the row still has 5');
+  ok('shared budget row: the user got an own row (5 -> 4.955, no reset period); the other user on the row still has 5');
 }
 
 // use all of it in a Remotion video

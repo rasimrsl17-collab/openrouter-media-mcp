@@ -1,7 +1,8 @@
 // Credit for paid media, using the user's LiteLLM customer balance (one balance for chat and media).
 //
-// - Calls that go THROUGH LiteLLM (pictures, music) are charged by LiteLLM itself (we send `user`).
-//   Only the markup part, if COST_MARKUP > 1, is charged here.
+// - Every paid media call is charged here, including the ones that go through LiteLLM (pictures, music): those
+//   are sent without `user`, so LiteLLM does not charge the customer a second time (it has no price for some of
+//   these models and would charge 0).
 // - Calls that go DIRECT to OpenRouter (video, speech, some picture models) are charged here:
 //   the customer's max_budget is lowered by the cost (POST /customer/update), so the balance shows it.
 //   Charges are kept in a ledger until LiteLLM confirms them, and retried every minute.

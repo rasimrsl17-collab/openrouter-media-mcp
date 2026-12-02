@@ -139,7 +139,9 @@ export async function generateMusic(uid, dir, { prompt, model }) {
     const body = { stream: true, stream_options: { include_usage: true }, modalities: ['text', 'audio'], audio: { format: 'mp3' }, messages: [{ role: 'user', content: prompt }] };
     const res = direct
       ? await or('/chat/completions', { method: 'POST', body: { ...body, model: MUSIC_OPENROUTER_ID(m), usage: { include: true }, user: uid }, ms: 300_000 })
-      : await lite('/v1/chat/completions', { ...body, model: m, user: uid }, 300_000);
+      : // no `user`: LiteLLM does not take music from the user's balance; this MCP charges it (as for pictures), so
+        // it does not depend on LiteLLM having a price for the model
+        await lite('/v1/chat/completions', { ...body, model: m }, 300_000);
     if (!res.ok) throw new MediaError(`Music failed (${m}): ${await errorText(res)}`);
     let buf = '';
     const parts = [];
@@ -164,8 +166,8 @@ export async function generateMusic(uid, dir, { prompt, model }) {
     }
     const b64 = parts.join('').replace(/\s/g, '');
     if (!b64) throw new MediaError(`Music failed (${m}): no audio in the answer`);
-    if (direct) charge(uid, (cost ?? EST.music) * MARKUP, { direct: true });
-    else if (MARKUP > 1) charge(uid, (cost ?? EST.music) * (MARKUP - 1));
+    if (cost === null && !direct) cost = Number(res.headers.get('x-litellm-response-cost')) || null;
+    charge(uid, (cost ?? EST.music) * MARKUP, { direct });
     logUsage({ uid, kind: 'music', model: m, via: direct ? 'openrouter' : 'litellm', cost, charged: (cost ?? EST.music) * MARKUP });
     return { file: save(dir, Buffer.from(b64, 'base64'), 'audio/mpeg', 'music'), model: m, cost_usd: cost === null ? null : +(cost * MARKUP).toFixed(4) };
   } finally {
