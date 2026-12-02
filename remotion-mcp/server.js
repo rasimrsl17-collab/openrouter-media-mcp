@@ -619,7 +619,7 @@ const tools = {
   render_video: {
     description:
       'Render the composition to an mp4 (H.264). Returns the video link, or job_id: then call job_status until done. ' +
-      'draft: true renders at half size (about 3-4x faster) to check timing and motion; the final video is draft: false.',
+      'draft: true renders at half size (faster for heavy scenes; the bundling time stays the same) to check timing and motion; the final video is draft: false.',
     schema: z.object({
       project_id: z.string(),
       composition: z.string().regex(/^[A-Za-z0-9-]{1,64}$/, 'letters, digits and - only').default('Main'),

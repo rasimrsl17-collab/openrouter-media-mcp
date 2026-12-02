@@ -52,7 +52,7 @@ Installed packages (nothing else can be imported): `remotion`, `react`, `@remoti
 - Do not redraw noise/grain each frame (canvas or SVG `feTurbulence`); use one static grain image with low opacity, moved with `transform`.
 - Animate with `transform` and `opacity` only; do not animate `width`, `height`, `top`, `left`, `filter`.
 - Keep the layer count low: hide elements outside their scene with `<Sequence>` instead of keeping them at opacity 0.
-- `render_video` with `draft: true` renders at half size, 3-4x faster: use it only when the user asks for a quick look; the final answer is a `draft: false` video.
+- `render_video` with `draft: true` renders at half size (a quarter of the pixels; the gain shows only on heavy scenes): use it only when the user asks for a quick look; the final answer is a `draft: false` video.
 
 ## Work order
 1. Make the AI media you need (pictures, clips, voice, music) → `create_project` → 2. `write_files` (Root.tsx + scenes) → 3. `check_project`; fix every error it reports
