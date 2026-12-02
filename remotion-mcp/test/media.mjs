@@ -123,7 +123,8 @@ const vb = seen.findLast((x) => x.path === '/videos').body;
 assert.ok(vb.frame_images[0].image_url.url.startsWith('data:image/png;base64'));
 assert.equal(vb.duration, 4); // nearest supported to 5 (4 and 6 tie -> first)
 const clip = v.result.url;
-ok(`video job done (first frame sent as data, duration snapped to ${vb.duration}s), cost ${v.result.cost_usd}`);
+assert.equal(v.result.cost_usd, undefined); // the agent is not shown prices
+ok(`video job done (first frame sent as data, duration snapped to ${vb.duration}s), no price shown to the agent`);
 const cs = await settle();
 ok('credit_status ' + JSON.stringify(cs));
 

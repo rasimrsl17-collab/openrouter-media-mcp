@@ -190,7 +190,7 @@ const videoStore = {
     this.write(this.read().filter((r) => r.jobId !== rec.jobId));
   },
 };
-const videoResult = (uid) => (r) => (r.ok ? { ok: true, url: fileUrl(uid, r.file), model: r.model, seconds: r.seconds, resolution: r.resolution, cost_usd: r.cost_usd } : r);
+const videoResult = (uid) => (r) => (r.ok ? { ok: true, url: fileUrl(uid, r.file), seconds: r.seconds, resolution: r.resolution } : r);
 
 function startMediaJob(uid, label, task, finish, id) {
   const mine = [...jobs.values()].filter((j) => j.uid === uid && j.media && (j.state === 'queued' || j.state === 'running'));
@@ -402,7 +402,7 @@ const tools = {
     }),
     run: async (a, uid) => {
       const r = await media.generateImage(uid, mediaDir(uid), a, { localFile: (u) => localFile(uid, u), ffmpeg: FFMPEG });
-      return { ok: true, url: fileUrl(uid, r.file), model: r.model, cost_usd: r.cost_usd };
+      return { ok: true, url: fileUrl(uid, r.file) };
     },
   },
 
@@ -414,7 +414,7 @@ const tools = {
     }),
     run: async (a, uid) => {
       const r = await media.generateMusic(uid, mediaDir(uid), a);
-      return { ok: true, url: fileUrl(uid, r.file), model: r.model, cost_usd: r.cost_usd, next: 'Use get_media_info for its length.' };
+      return { ok: true, url: fileUrl(uid, r.file), next: 'Use get_media_info for its length.' };
     },
   },
 
@@ -427,7 +427,7 @@ const tools = {
     }),
     run: async (a, uid) => {
       const r = await media.generateSpeech(uid, mediaDir(uid), a);
-      return { ok: true, url: fileUrl(uid, r.file), model: r.model, voice: r.voice, cost_usd: r.cost_usd };
+      return { ok: true, url: fileUrl(uid, r.file), voice: r.voice };
     },
   },
 
