@@ -122,7 +122,8 @@ umask 077
   # speech: Gemini 3.8 Flash TTS (ElevenLabs removed 2026-12-02); set TTS_MODELS when running this script to change
   echo "TTS_MODELS=${TTS_MODELS:-google/gemini-3.8-flash-tts}"
   echo "DEFAULT_TTS_VOICE=${DEFAULT_TTS_VOICE:-Kore}" # a Gemini voice (the old ElevenLabs voice name would not fit)
-  echo "ALLOWED_VIDEO_RESOLUTIONS=$(pick ALLOWED_VIDEO_RESOLUTIONS ALLOWED_VIDEO_RESOLUTIONS '480p,720p')"
+  # the agent uses the lowest by default; higher only when the user asks for it
+  echo "ALLOWED_VIDEO_RESOLUTIONS=${ALLOWED_VIDEO_RESOLUTIONS:-360p,480p,720p,768p,1080p}"
   echo "COST_MARKUP=$(pick COST_MARKUP COST_MARKUP 1)"
   echo "ESTIMATE_IMAGE_USD=$(pick ESTIMATE_IMAGE_USD ESTIMATE_IMAGE_USD 0.08)"
   echo "ESTIMATE_VIDEO_USD_PER_SECOND=$(pick ESTIMATE_VIDEO_USD_PER_SECOND ESTIMATE_VIDEO_USD_PER_SECOND 0.08)"

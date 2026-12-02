@@ -26,7 +26,9 @@ const DEFAULT_VOICE = env('DEFAULT_TTS_VOICE', '');
 const MUSIC_VIA = env('MUSIC_VIA', 'litellm');
 // LiteLLM model name -> OpenRouter id, for MUSIC_VIA=direct
 const MUSIC_OPENROUTER_ID = (m) => (m.includes('/') ? m : `google/${m}`);
-const RESOLUTIONS = list('ALLOWED_VIDEO_RESOLUTIONS', '480p,720p');
+// from the cheapest up; the lowest one a model supports is used unless the user asked for more
+export const RESOLUTIONS = list('ALLOWED_VIDEO_RESOLUTIONS', '360p,480p,720p,768p,1080p');
+const LOW_FIRST = ['360p', '480p', '540p', '720p', '768p', '1080p', '2K', '4K'];
 const MAX_CLIP = Number(env('MAX_CLIP_SECONDS', '30')); // each model's own longest clip applies too (15-30 s)
 const EST = {
   image: Number(env('ESTIMATE_IMAGE_USD', '0.08')),
@@ -286,10 +288,24 @@ async function toPngDataUrl(file, ffmpeg) {
   return `data:${type};base64,${fs.readFileSync(p).toString('base64')}`;
 }
 
+/** The allowed video model with the lowest price per second at its lowest resolution (models without a published
+ * price come last). */
+export async function cheapestVideoModel() {
+  const caps = await videoCaps();
+  let best = null;
+  for (const m of VIDEO_MODELS) {
+    const res = LOW_FIRST.filter((r) => (caps[m]?.supported_resolutions || RESOLUTIONS).includes(r) && RESOLUTIONS.includes(r));
+    const price = res.length ? videoPerSecond(m, res[0]) : null;
+    const score = price ?? Infinity;
+    if (!best || score < best.score) best = { m, score };
+  }
+  return best?.m || VIDEO_MODELS[0];
+}
+
 /** Starts a video; `onDone` is awaited by the job runner. Returns the job body (async function). */
 export function videoTask(uid, dir, args, { localFile, ffmpeg, persist }) {
   return async (job) => {
-    const m = args.model || VIDEO_MODELS[0];
+    const m = args.model || (await cheapestVideoModel());
     if (!m || !VIDEO_MODELS.includes(m)) throw new MediaError(`Unknown video model ${m}. Use one of: ${VIDEO_MODELS.join(', ')}`);
     const c = (await videoCaps())[m] || {};
     const durs = (c.supported_durations || []).filter((d) => d > 0);
@@ -301,8 +317,13 @@ export function videoTask(uid, dir, args, { localFile, ffmpeg, persist }) {
     duration = Math.min(duration || 6, MAX_CLIP);
     const body = { model: m, prompt: args.prompt, duration };
     if (args.aspect_ratio) body.aspect_ratio = args.aspect_ratio;
-    const resList = c.supported_resolutions || RESOLUTIONS;
-    body.resolution = RESOLUTIONS.find((r) => resList.includes(r)) || RESOLUTIONS[0];
+    // the asked resolution if the model has it, else the nearest lower one it has; default: its lowest (cheapest)
+    const has = LOW_FIRST.filter((r) => (c.supported_resolutions || RESOLUTIONS).includes(r) && RESOLUTIONS.includes(r));
+    if (!has.length) throw new MediaError(`Video model ${m} has no allowed resolution here.`);
+    if (args.resolution) {
+      const want = LOW_FIRST.indexOf(args.resolution);
+      body.resolution = [...has].reverse().find((r) => LOW_FIRST.indexOf(r) <= want) || has[0];
+    } else body.resolution = has[0];
     if (args.first_frame_url) {
       const own = localFile(args.first_frame_url);
       body.frame_images = [{ type: 'image_url', image_url: { url: own ? await toPngDataUrl(own, ffmpeg) : args.first_frame_url }, frame_type: 'first_frame' }];
@@ -320,7 +341,7 @@ export function videoTask(uid, dir, args, { localFile, ffmpeg, persist }) {
       if (!id) throw new MediaError(`Video failed (${m}): no job id`);
       // the generation is now paid on OpenRouter: charge the estimate now, correct it to the real cost later
       charge(uid, est, { direct: true });
-      rec = { jobId: job.id, uid, dir, orId: id, model: m, duration, est, at: Date.now() };
+      rec = { jobId: job.id, uid, dir, orId: id, model: m, duration, resolution: body.resolution, est, at: Date.now() };
       rec.fallback = est / MARKUP; // the published price, charged if OpenRouter reports no cost
       persist?.add(rec); // survives a restart: the server finishes it after starting again
     } finally {
@@ -335,7 +356,7 @@ export function videoTask(uid, dir, args, { localFile, ffmpeg, persist }) {
 }
 
 /** Waits for a submitted video, downloads it and settles its cost. Also used after a restart. */
-export async function pollVideo(job, { uid, dir, orId: id, model: m, duration, est, at, fallback }, { resumed = false } = {}) {
+export async function pollVideo(job, { uid, dir, orId: id, model: m, duration, resolution, est, at, fallback }, { resumed = false } = {}) {
   const wait = Number(env('VIDEO_MAX_WAIT_SECONDS', '900')) * 1000;
   // after a restart the server may have been down for a while: give the video a fresh wait (the provider keeps
   // it for a day), and always ask at least once
@@ -365,7 +386,7 @@ export async function pollVideo(job, { uid, dir, orId: id, model: m, duration, e
   const cost = typeof st?.usage?.cost === 'number' ? st.usage.cost : fallback ?? est / MARKUP;
   charge(uid, cost * MARKUP - est, { direct: true }); // correct the estimate to the real cost
   logUsage({ uid, kind: 'video', model: m, via: 'openrouter', seconds: duration, cost, charged: cost * MARKUP, reported: typeof st?.usage?.cost === 'number' });
-  return { ok: true, file: save(dir, bytes, 'video/mp4', 'clip'), model: m, seconds: duration, cost_usd: +(cost * MARKUP).toFixed(4) };
+  return { ok: true, file: save(dir, bytes, 'video/mp4', 'clip'), model: m, seconds: duration, resolution: resolution || null, cost_usd: +(cost * MARKUP).toFixed(4) };
 }
 
 export { CreditError };

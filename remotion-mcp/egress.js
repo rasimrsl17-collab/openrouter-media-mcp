@@ -82,7 +82,7 @@ export function installSocketGuard() {
 }
 
 /** Downloads a URL to a file with the filter on every hop (redirects followed by hand). */
-export function safeDownload(url, file, { maxBytes = 500 << 20, timeoutMs = 120_000, hops = 5 } = {}) {
+export function safeDownload(url, file, { maxBytes = 500 << 20, timeoutMs = 120_000, hops = 5, headers = {} } = {}) {
   return new Promise((resolve, reject) => {
     const go = (u, left) => {
       let target;
@@ -95,7 +95,7 @@ export function safeDownload(url, file, { maxBytes = 500 << 20, timeoutMs = 120_
       const host = target.hostname.replace(/^\[|\]$/g, '');
       if (net.isIP(host) && isPrivateIp(host)) return reject(new Error(`${host} is an internal address`));
       const lib = target.protocol === 'https:' ? https : http;
-      const req = lib.get(target, { lookup: safeLookup(), timeout: timeoutMs }, (res) => {
+      const req = lib.get(target, { lookup: safeLookup(), timeout: timeoutMs, headers }, (res) => {
         if ([301, 302, 303, 307, 308].includes(res.statusCode) && res.headers.location) {
           res.resume();
           if (left <= 0) return reject(new Error('too many redirects'));

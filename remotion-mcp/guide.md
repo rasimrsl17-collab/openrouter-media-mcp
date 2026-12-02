@@ -8,7 +8,9 @@ Tools: AI media (paid from the user's credit) + `make_video` (FFmpeg editing, fr
 - **Long music**: `make_video` loops the background music to the full length by itself. For a long music file on its own: `extend_audio` (repeats the track with crossfades; it is the same music, not new music).
 
 ## Work order
-1. Plan the scenes (what is on screen, how long, which words). For a paid AI clip or many pictures, tell the user the plan briefly.
+0. A web site from the user: `read_website`, use only its facts; its pictures via `import_media`.
+1. Plan the scenes (what is on screen, how long, which words). Before any paid generation ask the user the length, format and quality (480p standard / 720p / 1080p) with the plan and a rough cost, and wait for the answer.
+   Defaults: `generate_video` without model/resolution = cheapest model at its lowest resolution (480p or lower); higher only on the user's request.
 2. Make the media: `generate_image`, `generate_video` (then `job_status` until done), `generate_music`, `generate_speech`. Start several at once when they do not depend on each other.
 3. `get_media_info` on the voice-over: make the scenes together at least as long as the voice.
 4. `make_video` with the scenes in order, `music_url`, `voice_url`. Then `job_status` until done.

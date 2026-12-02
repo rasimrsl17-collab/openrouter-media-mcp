@@ -29,7 +29,23 @@ fs.writeFileSync(path.join(media('alice'), 'old.png'), 'x');
 const old = new Date(Date.now() - 20 * 86400000);
 fs.utimesSync(path.join(media('alice'), 'old.png'), old, old);
 
-const env = { ...process.env, PORT: '3714', MCP_SHARED_SECRET: 'testsecret', DATA_DIR: D, PUBLIC_BASE_URL: PUB, CLEANUP_DELAY_MS: '1500', EDITS_PER_DAY: '6' };
+// a small web site for read_website / import_media
+import http from 'node:http';
+const PNG = execFileSync('ffmpeg', ['-loglevel', 'error', '-f', 'lavfi', '-i', 'color=c=red:s=64x64', '-frames:v', '1', '-f', 'image2', '-c:v', 'png', '-']);
+const site = http.createServer((req, res) => {
+  if (req.url === '/') {
+    res.setHeader('content-type', 'text/html; charset=utf-8');
+    return res.end(`<html lang="az"><head><title>Velorafy — AI söhbət</title><meta name="description" content="Bütün AI modelləri bir yerdə">
+<meta property="og:image" content="/hero.png"></head><body><script>var x=1</script><h1>Bütün AI modelləri</h1><h2>Qiymət: 9 AZN</h2>
+<p>Sənin dilində &amp; sürətli.</p><img src="/hero.png"><img src="/logo.svg"><a href="/pricing">Qiymətlər</a></body></html>`);
+  }
+  if (req.url === '/hero.png') return res.end(PNG);
+  if (req.url === '/page.html') return res.end('<html></html>');
+  res.statusCode = 404;
+  res.end();
+});
+await new Promise((r) => site.listen(8767, '127.0.0.1', r));
+const env = { ...process.env, PORT: '3714', MCP_SHARED_SECRET: 'testsecret', DATA_DIR: D, PUBLIC_BASE_URL: PUB, CLEANUP_DELAY_MS: '1500', EDITS_PER_DAY: '6', WEB_TEST_HOSTS: '127.0.0.1:8767' };
 let log = '';
 const srv = spawn(process.execPath, ['server.js'], { env, stdio: ['ignore', 'pipe', 'pipe'] });
 srv.stdout.on('data', (d) => (log += d));
@@ -122,6 +138,26 @@ for (let i = 0; i < 5; i++) await until(A, (await call(A, 'make_video', { scenes
 r = await call(A, 'make_video', { scenes: [{ color: '#111111', seconds: 0.5 }] });
 assert.ok(r.err && /Daily limit of edited videos/.test(r.err), r.err);
 ok('daily limit of edits');
+
+let w = await call(A, 'read_website', { url: 'http://127.0.0.1:8767/' });
+assert.ok(!w.err, w.err);
+assert.equal(w.j.title, 'Velorafy — AI söhbət');
+assert.equal(w.j.description, 'Bütün AI modelləri bir yerdə');
+assert.equal(w.j.language, 'az');
+assert.ok(w.j.headings.includes('h2: Qiymət: 9 AZN'), JSON.stringify(w.j.headings));
+assert.ok(w.j.text.includes('Sənin dilində & sürətli.') && !w.j.text.includes('var x'), w.j.text);
+assert.deepEqual(w.j.images, ['http://127.0.0.1:8767/hero.png']);
+assert.equal(w.j.links[0].url, 'http://127.0.0.1:8767/pricing');
+w = await call(A, 'import_media', { url: w.j.images[0] });
+assert.ok(w.j.url.endsWith('.png') && w.j.width === 64, JSON.stringify(w));
+const imp = w.j.url;
+w = await call(A, 'import_media', { url: 'http://127.0.0.1:8767/page.html' });
+assert.ok(w.err && /not a png\/jpg\/webp/.test(w.err), w.err);
+w = await call(A, 'read_website', { url: 'http://169.254.169.254/latest/meta-data/' });
+assert.ok(w.err && /internal address/.test(w.err), w.err);
+ok('read_website: title, description, headings, text, pictures, links; import_media saves a site picture; html and internal addresses refused');
+r = await call(A, 'make_video', { scenes: [{ url: imp, seconds: 1, text: 'Velorafy' }], wait_seconds: 60 });
+assert.ok(r.err && /Daily limit/.test(r.err), 'edit limit already reached in this test');
 
 assert.ok(!fs.existsSync(path.join(media('alice'), 'old.png')), 'old file removed');
 assert.ok(fs.existsSync(path.join(media('alice'), 'img-1.webp')), 'recent file kept');

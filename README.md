@@ -12,7 +12,7 @@ fast video editing with FFmpeg (no browser), and posting to the user's own socia
 - `deploy/remotion-agent-instructions.md` — instructions to paste into the agent.
 - Read-only checks: `deploy/diag-media.sh`, `deploy/credit-audit.sh`, `deploy/model-prices.sh`, `deploy/list-tools.sh`.
 
-Tools: `studio_guide`, `make_video`, `extend_audio`, `job_status`, `cancel_job`, `generate_image`, `generate_video`,
+Tools: `studio_guide`, `read_website`, `import_media`, `make_video`, `extend_audio`, `job_status`, `cancel_job`, `generate_image`, `generate_video`,
 `generate_speech`, `generate_music`, `credit_status`, `get_media_info`, and with a Post for Me key `social_accounts`,
 `social_connect_account`, `social_post`, `social_post_status`.
 

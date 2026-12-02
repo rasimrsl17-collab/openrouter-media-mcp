@@ -18,6 +18,7 @@ import * as media from './media.js';
 import { safeDownload } from './egress.js';
 import * as social from './social.js';
 import { EditError, FORMATS, extendAudio, makeVideo, probe } from './editor.js';
+import { WebError, importMedia, readWebsite } from './web.js';
 
 const HERE = path.dirname(new URL(import.meta.url).pathname);
 const env = (k, d) => (process.env[k] ?? '').trim() || d;
@@ -87,6 +88,7 @@ const COUNTS = path.join(DATA_DIR, 'counts.json');
 const LIMITS = {
   edit: Number(env('EDITS_PER_DAY', '30')),
   post: Number(env('POSTS_PER_DAY', '10')), // social posts per user (free for the user, paid by the site)
+  web: Number(env('WEB_READS_PER_DAY', '100')), // pages read + files imported per user
 };
 /** Daily counters per user. delta 0: is there room today? 1: count one, -1: give one back. */
 function take(uid, kind, delta) {
@@ -188,7 +190,7 @@ const videoStore = {
     this.write(this.read().filter((r) => r.jobId !== rec.jobId));
   },
 };
-const videoResult = (uid) => (r) => (r.ok ? { ok: true, url: fileUrl(uid, r.file), model: r.model, seconds: r.seconds, cost_usd: r.cost_usd } : r);
+const videoResult = (uid) => (r) => (r.ok ? { ok: true, url: fileUrl(uid, r.file), model: r.model, seconds: r.seconds, resolution: r.resolution, cost_usd: r.cost_usd } : r);
 
 function startMediaJob(uid, label, task, finish, id) {
   const mine = [...jobs.values()].filter((j) => j.uid === uid && j.media && (j.state === 'queued' || j.state === 'running'));
@@ -439,7 +441,10 @@ const tools = {
       first_frame_url: z.string().url().optional(),
       duration: z.number().int().min(2).max(30).optional(),
       aspect_ratio: z.enum(['9:16', '16:9', '1:1']).default('9:16'),
-      model: z.enum(media.VIDEO_MODELS.length ? media.VIDEO_MODELS : ['none']).optional(),
+      resolution: z.enum(['360p', '480p', '720p', '1080p']).optional()
+        .describe('leave out = the lowest (cheapest, 480p or lower); 720p/1080p only when the user asked for it'),
+      model: z.enum(media.VIDEO_MODELS.length ? media.VIDEO_MODELS : ['none']).optional()
+        .describe('leave out = the cheapest model; another one only when the user asked for it'),
       wait_seconds: z.number().int().min(0).max(WAIT_MAX).default(60),
     }),
     run: async (a, uid, signal) => {
@@ -508,6 +513,31 @@ const tools = {
       }
     : {}),
 
+  read_website: {
+    description:
+      'Read a web page the user gave (their site, product or offer): title, description, headings, text, picture links. ' +
+      'Use it to plan an ad or content from real facts. Free.',
+    schema: z.object({ url: z.string().min(4).max(2000) }),
+    run: async (a, uid) => {
+      if (!take(uid, 'web', 0)) throw new UserError(`Daily limit of web reads reached (${LIMITS.web}).`);
+      take(uid, 'web', 1);
+      return readWebsite(a.url.trim());
+    },
+  },
+
+  import_media: {
+    description:
+      'Save a picture (png/jpg/webp), video (mp4) or audio (mp3/wav) from a web link into this chat, e.g. a product photo ' +
+      'from the user\'s site found with read_website. Returns a link usable as a make_video scene or reference picture. Free.',
+    schema: z.object({ url: z.string().url() }),
+    run: async (a, uid) => {
+      if (!take(uid, 'web', 0)) throw new UserError(`Daily limit of web reads reached (${LIMITS.web}).`);
+      take(uid, 'web', 1);
+      const f = await importMedia(a.url, mediaDir(uid));
+      return { ok: true, url: fileUrl(uid, f), ...(await probe(f).catch(() => ({}))) };
+    },
+  },
+
   credit_status: {
     description: "The user's remaining credit in USD (shared with chat).",
     schema: z.object({}),
@@ -574,7 +604,7 @@ function buildServer(uid) {
       const content = [{ type: 'text', text: typeof r === 'string' ? r : JSON.stringify(r, null, 1) }];
       return { content, isError: r?.result?.ok === false || r?.ok === false };
     } catch (err) {
-      if (err instanceof UserError || err instanceof CreditError || err instanceof media.MediaError || err instanceof social.SocialError || err instanceof EditError) return fail(err.message);
+      if (err instanceof UserError || err instanceof CreditError || err instanceof media.MediaError || err instanceof social.SocialError || err instanceof EditError || err instanceof WebError) return fail(err.message);
       console.error('[tool]', req.params.name, err);
       return fail(`${req.params.name} failed: ${err.message}`);
     }
