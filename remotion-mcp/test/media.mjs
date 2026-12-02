@@ -14,8 +14,9 @@ budgets.set('paid-tier', { max_budget: 5, budget_duration: '30d' });
 customers.set('tier-a', { spend: 0, budget_id: 'paid-tier' });
 customers.set('tier-b', { spend: 0, budget_id: 'paid-tier' });
 
-fs.rmSync('/tmp/rm-media-data', { recursive: true, force: true });
-const env = { ...process.env, PORT: '3712', MCP_SHARED_SECRET: 'testsecret', DATA_DIR: '/tmp/rm-media-data', PUBLIC_BASE_URL: 'http://127.0.0.1:3712', MEDIA_INFO_ALLOW_HOSTS: '127.0.0.1:3712',
+const MD = `${process.env.TEST_DATA_ROOT || '/tmp'}/rm-media-data`;
+fs.rmSync(MD, { recursive: true, force: true });
+const env = { ...process.env, PORT: '3712', MCP_SHARED_SECRET: 'testsecret', DATA_DIR: MD, PUBLIC_BASE_URL: 'http://127.0.0.1:3712', MEDIA_INFO_ALLOW_HOSTS: '127.0.0.1:3712',
   LITELLM_URL: 'http://127.0.0.1:4778', LITELLM_MEDIA_KEY: 'media-key', LITELLM_ADMIN_KEY: 'admin-key', OPENROUTER_API_KEY: 'or-key',
   OPENROUTER_BASE_URL: 'http://127.0.0.1:4777', VIDEO_MODELS: 'google/veo-3.1-lite', TTS_MODELS: 'google/gemini-3.8-flash-tts', COST_MARKUP: '1.5' };
 for (const k of ['HTTP_PROXY', 'HTTPS_PROXY', 'http_proxy', 'https_proxy']) delete env[k];
@@ -146,9 +147,9 @@ ok('not enough credit -> refused; free plan -> refused');
   const b0 = maxOf('user-1');
   let v2 = J(await call(c, 'generate_video', { prompt: 'rain on a window', duration: 6, wait_seconds: 1 }));
   assert.equal(v2.state, 'running', JSON.stringify(v2));
-  for (let i = 0; i < 40 && !fs.existsSync('/tmp/rm-media-data/videos.json'); i++) await new Promise((r) => setTimeout(r, 100));
+  for (let i = 0; i < 40 && !fs.existsSync(`${MD}/videos.json`); i++) await new Promise((r) => setTimeout(r, 100));
   await new Promise((r) => setTimeout(r, 500));
-  assert.ok(JSON.parse(fs.readFileSync('/tmp/rm-media-data/videos.json', 'utf8')).some((r) => r.jobId === v2.job_id));
+  assert.ok(JSON.parse(fs.readFileSync(`${MD}/videos.json`, 'utf8')).some((r) => r.jobId === v2.job_id));
   srv.kill('SIGKILL');
   await new Promise((r) => setTimeout(r, 500));
   await startServer();
@@ -158,7 +159,7 @@ ok('not enough credit -> refused; free plan -> refused');
   assert.equal(v2.state, 'done', JSON.stringify(v2));
   await settle();
   assert.ok(Math.abs(b0 - maxOf('user-1') - 0.6) < 1e-6, `charged ${b0 - maxOf('user-1')}`);
-  assert.deepEqual(JSON.parse(fs.readFileSync('/tmp/rm-media-data/videos.json', 'utf8')), []);
+  assert.deepEqual(JSON.parse(fs.readFileSync(`${MD}/videos.json`, 'utf8')), []);
   ok('video resumed after a server restart (same job id), charged once: ' + (b0 - maxOf('user-1')).toFixed(4));
   const cn = await call(c, 'cancel_job', { job_id: v2.job_id });
   assert.ok(cn.isError && /cannot be stopped/.test(cn.content[0].text));

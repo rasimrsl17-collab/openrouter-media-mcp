@@ -1,0 +1,35 @@
+# Builds the same Docker image as the server and runs every test INSIDE it, with the data folder on a separate
+# Docker volume (like /data/remotion on the server), so problems that only show up in the container are caught.
+name: studio tests
+on:
+  push:
+    paths: ['remotion-mcp/**', 'deploy/**', '.github/workflows/studio-tests.yml']
+  workflow_dispatch:
+
+jobs:
+  container:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build the server image (same Dockerfile as production)
+        run: docker build -t studio-test remotion-mcp
+      - name: Tests inside the image, data on a Docker volume (another disk than /tmp)
+        run: |
+          docker volume create studio-data
+          docker run --rm -v studio-data:/data -e TEST_DATA_ROOT=/data \
+            -v "$PWD/remotion-mcp/test:/app/test:ro" -w /app studio-test \
+            sh -c 'node test/edit.mjs && node test/media.mjs && node test/social.mjs'
+      - name: Server starts in the image and answers
+        run: |
+          docker run -d --name s -e MCP_SHARED_SECRET=x -v studio-data:/data/remotion studio-test
+          for i in $(seq 1 20); do docker exec s node -e "fetch('http://127.0.0.1:3700/health').then(r=>r.json()).then(j=>{console.log(j);process.exit(j.ok&&j.ffmpeg?0:1)}).catch(()=>process.exit(1))" && exit 0; sleep 2; done
+          docker logs s; exit 1
+  scripts:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Shell and Python scripts parse
+        run: |
+          for f in deploy/*.sh; do bash -n "$f"; done
+          python3 -m py_compile deploy/lcyaml.py

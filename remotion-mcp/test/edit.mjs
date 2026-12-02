@@ -10,7 +10,8 @@ import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/
 process.chdir(new URL('..', import.meta.url).pathname);
 let n = 0;
 const ok = (m) => console.log(`ok ${++n} - ${m}`);
-const D = '/tmp/rm-edit-data';
+// TEST_DATA_ROOT: put the data dir on another disk than /tmp (CI: a Docker volume) to catch cross-disk bugs
+const D = `${process.env.TEST_DATA_ROOT || '/tmp'}/rm-edit-data`;
 fs.rmSync(D, { recursive: true, force: true });
 const PUB = 'http://127.0.0.1:3714';
 const hash = (u) => crypto.createHmac('sha256', 'testsecret').update(u).digest('hex').slice(0, 24);

@@ -12,6 +12,7 @@ WORKDIR /app
 COPY package.json package-lock.json ./
 RUN npm ci --omit=dev --no-audit --no-fund
 COPY server.js budget.js media.js prices.js egress.js social.js editor.js web.js guide.md ./
+COPY test/smoke.mjs ./test/smoke.mjs
 
 RUN mkdir -p /data/remotion && chmod 700 /data/remotion
 VOLUME /data/remotion

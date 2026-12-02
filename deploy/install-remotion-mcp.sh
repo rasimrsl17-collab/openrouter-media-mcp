@@ -98,13 +98,20 @@ if ! admin_ok "$ADMIN_KEY"; then
   read -rs -p "LiteLLM master key: " ADMIN_KEY; echo
   admin_ok "$ADMIN_KEY" || { red "Bu açar müştəri balanslarını oxuya/dəyişə bilmir"; exit 1; }
 fi
+# real check after installing: a LibreChat user id with credit (yours); its balance pays a few cents per install
+SMOKE_ID="${SMOKE_USER_ID:-$(cur_val SMOKE_USER_ID)}"
+if [ -z "$SMOKE_ID" ] && [ -z "${SKIP_SMOKE:-}" ]; then
+  read -r -p "Real yoxlama üçün öz LibreChat istifadəçi ID-n (credit-audit.sh-da görünən; boş = yoxlamanı keç): " SMOKE_ID
+fi
 umask 077
+[ -f "$ENVF" ] && cp "$ENVF" "$ENVF.prev" # for going back if the new version fails its checks
 {
   echo "MCP_SHARED_SECRET=$SECRET"
   echo "PUBLIC_BASE_URL=$PUBLIC"
   echo "OPENROUTER_API_KEY=$OR_KEY"
   echo "POSTFORME_API_KEY=$PFM_KEY"
   echo "POSTFORME_ASKED=1"
+  echo "SMOKE_USER_ID=$SMOKE_ID"
   echo "POSTS_PER_DAY=$(pick POSTS_PER_DAY '' 10)"
   echo "LITELLM_URL=$LITELLM_URL"
   echo "LITELLM_MEDIA_KEY=$MEDIA_KEY"
@@ -156,23 +163,41 @@ restore() {
 }
 
 step "2/5 remotion-mcp qurulur (ilk dəfə 5-10 dəqiqə)"
-docker build -t "$NAME" "$REPO/remotion-mcp"
+# the image now running is kept as :previous, to go back to it if the new one fails a check
+PREV=no
+if docker image inspect "$NAME:latest" >/dev/null 2>&1; then docker tag "$NAME:latest" "$NAME:previous" && PREV=yes; fi
+docker build -t "$NAME:latest" "$REPO/remotion-mcp"
 NET="$(docker inspect "$API_CONTAINER" --format '{{range $k, $v := .NetworkSettings.Networks}}{{$k}} {{end}}' | awk '{print $1}')"
-docker rm -f "$NAME" >/dev/null 2>&1 || true
-docker run -d --init --name "$NAME" --network "$NET" --env-file "$ENVF" \
-  --memory "$MEM" ${CPUS:+--cpus "$CPUS"} --shm-size 1g -v remotion-data:/data/remotion --restart unless-stopped "$NAME" >/dev/null
+run_container() { # $1 = image
+  docker rm -f "$NAME" >/dev/null 2>&1 || true
+  docker run -d --init --name "$NAME" --network "$NET" --env-file "$ENVF" \
+    --memory "$MEM" ${CPUS:+--cpus "$CPUS"} --shm-size 1g -v remotion-data:/data/remotion --restart unless-stopped "$1" >/dev/null
+}
+healthy() {
+  for i in $(seq 1 30); do
+    docker exec "$NAME" node -e "fetch('http://127.0.0.1:3700/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))" 2>/dev/null && return 0
+    sleep 2
+  done
+  return 1
+}
+# a failed check: the previous version (image + settings) runs again, so users never get the broken one
+rollback() {
+  if [ "$PREV" != yes ]; then red "Əvvəlki versiya yoxdur, geri qayıtmaq mümkün deyil"; return; fi
+  [ -f "$ENVF.prev" ] && cp "$ENVF.prev" "$ENVF"
+  run_container "$NAME:previous"
+  docker tag "$NAME:previous" "$NAME:latest"
+  if healthy; then red "Yeni versiya yoxlamadan keçmədi — ƏVVƏLKİ VERSİYA geri qaytarıldı və işləyir"; else red "Əvvəlki versiya da başlamadı: docker logs $NAME"; fi
+}
+run_container "$NAME:latest"
 OK=no
-for i in $(seq 1 30); do
-  if docker exec "$NAME" node -e "fetch('http://127.0.0.1:3700/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))" 2>/dev/null; then OK=yes; break; fi
-  sleep 2
-done
-if [ "$OK" != yes ]; then docker logs --tail 40 "$NAME"; red "remotion-mcp başlamadı"; exit 1; fi
+healthy && OK=yes
+if [ "$OK" != yes ]; then docker logs --tail 40 "$NAME"; red "remotion-mcp başlamadı"; rollback; exit 1; fi
 echo "Montaj yoxlaması (FFmpeg test videosu: yazı + keçid + səs)..."
 docker exec "$NAME" sh -c 'set -e; d=/tmp/selftest; rm -rf $d; mkdir -p $d; printf "Velorafy — ə ğ ş ç ö ü ı" > $d/t.txt
 ffmpeg -hide_banner -loglevel error -y -f lavfi -i color=c=0x101830:s=540x960:r=30:d=2 -f lavfi -i sine=f=330:d=2 \
   -vf "drawtext=fontfile=/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf:textfile=$d/t.txt:fontsize=40:fontcolor=white:x=(w-text_w)/2:y=(h-text_h)/2,fade=t=in:d=0.4,format=yuv420p" \
   -c:v libx264 -preset veryfast -c:a aac -shortest $d/t.mp4
-ffprobe -v error -show_entries format=duration -of csv=p=0 $d/t.mp4' || { red "FFmpeg test videosu alınmadı (yuxarıdakı xətaya bax)"; exit 1; }
+ffprobe -v error -show_entries format=duration -of csv=p=0 $d/t.mp4' || { red "FFmpeg test videosu alınmadı (yuxarıdakı xətaya bax)"; rollback; exit 1; }
 docker exec "$NAME" rm -rf /tmp/selftest
 green "OK — FFmpeg serverdə video montaj edir"
 
@@ -270,6 +295,17 @@ done
 printf '%s\n' "$L" | grep -i 'studio' | tail -5 || true
 CODE="$(curl -s -o /dev/null -w '%{http_code}' -m 15 "$PUBLIC/files/000000000000000000000000/x" || true)"
 if [ "$CODE" = "404" ]; then green "Public linklər işləyir ($PUBLIC/files/)"; else red "Public link yoxlaması alınmadı: HTTP $CODE (video linkləri açılmayacaq)"; exit 1; fi
+
+step "Son: real yoxlama (bütün alətlər real API-lərlə, ən ucuz rejimdə)"
+if [ -n "${SKIP_SMOKE:-}" ] || [ -z "$SMOKE_ID" ]; then
+  echo "Keçildi (SKIP_SMOKE və ya istifadəçi ID-si yoxdur)"
+elif docker exec -e SMOKE_USER_ID="$SMOKE_ID" "$NAME" node test/smoke.mjs; then
+  green "Real yoxlama keçdi"
+else
+  rollback
+  red "Real yoxlamada xəta: yuxarıdakı FAIL sətrlərini göndər"
+  exit 1
+fi
 
 echo
 green "Hazırdır: LibreChat → Agent → MCP Servers → studio"

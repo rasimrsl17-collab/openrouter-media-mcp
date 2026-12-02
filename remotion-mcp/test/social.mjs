@@ -37,7 +37,7 @@ pfm.get('/v1/social-post-results', (req, res) => {
 });
 await new Promise((r) => pfm.listen(4779, r));
 
-const DATA = '/tmp/rm-social-data';
+const DATA = `${process.env.TEST_DATA_ROOT || '/tmp'}/rm-social-data`;
 fs.rmSync(DATA, { recursive: true, force: true });
 const env = { ...process.env, PORT: '3713', EGRESS_PORT: '3733', MCP_SHARED_SECRET: 'testsecret', DATA_DIR: DATA, PUBLIC_BASE_URL: 'http://127.0.0.1:3713', CLEANUP_DELAY_MS: '999999999',
   POSTFORME_API_KEY: 'pfm-test', POSTFORME_BASE_URL: 'http://127.0.0.1:4779', POSTS_PER_DAY: '2' };
