@@ -113,8 +113,9 @@ umask 077
   echo "MUSIC_MODELS_LITELLM=$(pick MUSIC_MODELS_LITELLM '' 'lyria-3-pro-preview,lyria-3-clip-preview')"
   echo "MUSIC_VIA=$(pick MUSIC_VIA '' litellm)"
   echo "VIDEO_MODELS=$(pick VIDEO_MODELS ALLOWED_VIDEO_MODELS)"
-  echo "TTS_MODELS=$(pick TTS_MODELS '' 'elevenlabs/eleven-v4-turbo')"
-  echo "DEFAULT_TTS_VOICE=$(cur_val DEFAULT_TTS_VOICE)"
+  # speech: Gemini 3.8 Flash TTS (ElevenLabs removed 2026-12-02); set TTS_MODELS when running this script to change
+  echo "TTS_MODELS=${TTS_MODELS:-google/gemini-3.8-flash-tts}"
+  echo "DEFAULT_TTS_VOICE=${DEFAULT_TTS_VOICE:-Kore}" # a Gemini voice (the old ElevenLabs voice name would not fit)
   echo "ALLOWED_VIDEO_RESOLUTIONS=$(pick ALLOWED_VIDEO_RESOLUTIONS ALLOWED_VIDEO_RESOLUTIONS '480p,720p')"
   echo "COST_MARKUP=$(pick COST_MARKUP COST_MARKUP 1)"
   echo "ESTIMATE_IMAGE_USD=$(pick ESTIMATE_IMAGE_USD ESTIMATE_IMAGE_USD 0.08)"

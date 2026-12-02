@@ -21,7 +21,7 @@ export const IMAGE_LITELLM = list('IMAGE_MODELS_LITELLM', 'recraft-v4.1-flash-v2
 export const IMAGE_DIRECT = list('IMAGE_MODELS_DIRECT', 'black-forest-labs/flux-3-image-klein');
 export const MUSIC_LITELLM = list('MUSIC_MODELS_LITELLM', 'lyria-3-pro-preview,lyria-3-clip-preview');
 export const VIDEO_MODELS = list('VIDEO_MODELS', env('ALLOWED_VIDEO_MODELS', ''));
-export const TTS_MODELS = list('TTS_MODELS', env('ALLOWED_TTS_MODELS', 'elevenlabs/eleven-v4-turbo'));
+export const TTS_MODELS = list('TTS_MODELS', env('ALLOWED_TTS_MODELS', 'google/gemini-3.8-flash-tts'));
 const DEFAULT_VOICE = env('DEFAULT_TTS_VOICE', '');
 const MUSIC_VIA = env('MUSIC_VIA', 'litellm');
 // LiteLLM model name -> OpenRouter id, for MUSIC_VIA=direct
@@ -36,6 +36,10 @@ const EST = {
 };
 
 export class MediaError extends Error {}
+
+import { PRICES, videoPerSecond } from './prices.js';
+const imagePrice = (m) => PRICES.image[m] ?? EST.image;
+const musicPrice = (m) => PRICES.music[m] ?? EST.music;
 
 const ext = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/webp': 'webp', 'audio/mpeg': 'mp3', 'audio/mp3': 'mp3', 'audio/wav': 'wav', 'video/mp4': 'mp4' };
 function save(dir, bytes, type, prefix) {
@@ -90,7 +94,7 @@ export async function generateImage(uid, dir, { prompt, aspect_ratio, model, ref
   const m = model || IMAGE_LITELLM[0] || IMAGE_DIRECT[0];
   const viaLite = IMAGE_LITELLM.includes(m);
   if (!viaLite && !IMAGE_DIRECT.includes(m)) throw new MediaError(`Unknown picture model ${m}. Use one of: ${[...IMAGE_LITELLM, ...IMAGE_DIRECT].join(', ')}`);
-  const release = await hold(uid, EST.image * MARKUP, { direct: !viaLite });
+  const release = await hold(uid, imagePrice(m) * MARKUP, { direct: !viaLite });
   try {
     let res;
     if (viaLite) {
@@ -118,7 +122,7 @@ export async function generateImage(uid, dir, { prompt, aspect_ratio, model, ref
     // LiteLLM's price (x-litellm-response-cost) when it has one, else OpenRouter's, else the estimate. Pictures go
     // through LiteLLM without the user id, so LiteLLM does not take it from the user's balance: we always do.
     const liteCharged = viaLite ? Number(res.headers.get('x-litellm-response-cost')) || 0 : 0;
-    const cost = liteCharged > 0 ? liteCharged : typeof j?.usage?.cost === 'number' ? j.usage.cost : EST.image;
+    const cost = liteCharged > 0 ? liteCharged : typeof j?.usage?.cost === 'number' ? j.usage.cost : imagePrice(m);
     charge(uid, cost * MARKUP, { direct: !viaLite });
     logUsage({ uid, kind: 'image', model: m, via: viaLite ? 'litellm' : 'openrouter', cost, litellm_charged: liteCharged, charged: cost * MARKUP });
     return { file: save(dir, bytes, sniff(bytes), 'img'), model: m, cost_usd: +(cost * MARKUP).toFixed(4) };
@@ -134,7 +138,7 @@ export async function generateMusic(uid, dir, { prompt, model }) {
   if (!MUSIC_LITELLM.includes(m)) throw new MediaError(`Unknown music model ${m}. Use one of: ${MUSIC_LITELLM.join(', ')}`);
   // MUSIC_VIA=direct: if the LiteLLM check showed music is not billed by LiteLLM, go direct and charge here
   const direct = MUSIC_VIA === 'direct';
-  const release = await hold(uid, EST.music * MARKUP, { direct });
+  const release = await hold(uid, musicPrice(m) * MARKUP, { direct });
   try {
     const body = { stream: true, stream_options: { include_usage: true }, modalities: ['text', 'audio'], audio: { format: 'mp3' }, messages: [{ role: 'user', content: prompt }] };
     const res = direct
@@ -167,8 +171,8 @@ export async function generateMusic(uid, dir, { prompt, model }) {
     const b64 = parts.join('').replace(/\s/g, '');
     if (!b64) throw new MediaError(`Music failed (${m}): no audio in the answer`);
     if (cost === null && !direct) cost = Number(res.headers.get('x-litellm-response-cost')) || null;
-    charge(uid, (cost ?? EST.music) * MARKUP, { direct });
-    logUsage({ uid, kind: 'music', model: m, via: direct ? 'openrouter' : 'litellm', cost, charged: (cost ?? EST.music) * MARKUP });
+    charge(uid, (cost ?? musicPrice(m)) * MARKUP, { direct });
+    logUsage({ uid, kind: 'music', model: m, via: direct ? 'openrouter' : 'litellm', cost, charged: (cost ?? musicPrice(m)) * MARKUP, reported: cost !== null });
     return { file: save(dir, Buffer.from(b64, 'base64'), 'audio/mpeg', 'music'), model: m, cost_usd: cost === null ? null : +(cost * MARKUP).toFixed(4) };
   } finally {
     release();
@@ -190,10 +194,34 @@ export async function speechVoices(m) {
   return voiceCache.get(m);
 }
 
+/** Real cost of a finished generation from OpenRouter (it can take a few seconds to appear). */
+async function generationCost(id) {
+  if (!id) return null;
+  for (let i = 0; i < 12; i++) {
+    await new Promise((r) => setTimeout(r, i ? 5000 : 2000));
+    try {
+      const res = await or(`/generation?id=${encodeURIComponent(id)}`, { ms: 15_000 });
+      if (res.ok) {
+        const c = (await res.json())?.data?.total_cost;
+        if (typeof c === 'number') return c;
+      }
+    } catch {}
+  }
+  return null;
+}
+
+function settleSpeech(uid, m, genId, held, chars) {
+  generationCost(genId).then((real) => {
+    if (real !== null) charge(uid, real * MARKUP - held * MARKUP, { direct: true });
+    logUsage({ uid, kind: 'speech', model: m, via: 'openrouter', chars, cost: real ?? held, charged: (real ?? held) * MARKUP, reported: real !== null, generation: genId });
+  });
+}
+
 export async function generateSpeech(uid, dir, { text, voice, model }) {
   const m = model || TTS_MODELS[0];
   if (!TTS_MODELS.includes(m)) throw new MediaError(`Unknown voice model ${m}. Use one of: ${TTS_MODELS.join(', ')}`);
-  const cost = (text.length / 1000) * EST.ttsPer1k;
+  // held first; the real cost is read from OpenRouter afterwards (speech answers are audio, without a cost field)
+  const cost = Math.max(0.001, (text.length / 1000) * (PRICES.speechHoldPer1kChars[m] ?? EST.ttsPer1k));
   const release = await hold(uid, cost * MARKUP, { direct: true });
   try {
     const body = { model: m, input: text, response_format: 'mp3' };
@@ -212,9 +240,10 @@ export async function generateSpeech(uid, dir, { text, voice, model }) {
     }
     if (!res.ok) throw new MediaError(`Speech failed (${m}): ${await errorText(res)}`);
     const bytes = Buffer.from(await res.arrayBuffer());
-    charge(uid, cost * MARKUP, { direct: true });
-    logUsage({ uid, kind: 'speech', model: m, via: 'openrouter', chars: text.length, cost, charged: cost * MARKUP });
-    return { file: save(dir, bytes, 'audio/mpeg', 'voice'), model: m, voice: body.voice || null, cost_usd: +(cost * MARKUP).toFixed(4) };
+    const genId = res.headers.get('x-generation-id');
+    charge(uid, cost * MARKUP, { direct: true }); // the hold becomes a charge now, corrected to the real cost below
+    settleSpeech(uid, m, genId, cost, text.length);
+    return { file: save(dir, bytes, 'audio/mpeg', 'voice'), model: m, voice: body.voice || null };
   } finally {
     release();
   }
@@ -268,7 +297,9 @@ export function videoTask(uid, dir, args, { localFile, ffmpeg, persist }) {
       const own = localFile(args.first_frame_url);
       body.frame_images = [{ type: 'image_url', image_url: { url: own ? await toPngDataUrl(own, ffmpeg) : args.first_frame_url }, frame_type: 'first_frame' }];
     }
-    const est = EST.videoPerSecond * duration * MARKUP;
+    // the published price of this model at this resolution (a first frame counts as a reference picture)
+    const perSec = videoPerSecond(m, body.resolution, { reference: Boolean(body.frame_images) }) ?? EST.videoPerSecond;
+    const est = (perSec * duration + (body.frame_images ? PRICES.video[m]?.extraImage || 0 : 0)) * MARKUP;
     const release = await hold(uid, est, { direct: true });
     let rec;
     try {
@@ -280,6 +311,7 @@ export function videoTask(uid, dir, args, { localFile, ffmpeg, persist }) {
       // the generation is now paid on OpenRouter: charge the estimate now, correct it to the real cost later
       charge(uid, est, { direct: true });
       rec = { jobId: job.id, uid, dir, orId: id, model: m, duration, est, at: Date.now() };
+      rec.fallback = est / MARKUP; // the published price, charged if OpenRouter reports no cost
       persist?.add(rec); // survives a restart: the server finishes it after starting again
     } finally {
       release(); // the charge replaces the hold
@@ -293,7 +325,7 @@ export function videoTask(uid, dir, args, { localFile, ffmpeg, persist }) {
 }
 
 /** Waits for a submitted video, downloads it and settles its cost. Also used after a restart. */
-export async function pollVideo(job, { uid, dir, orId: id, model: m, duration, est, at }, { resumed = false } = {}) {
+export async function pollVideo(job, { uid, dir, orId: id, model: m, duration, est, at, fallback }, { resumed = false } = {}) {
   const wait = Number(env('VIDEO_MAX_WAIT_SECONDS', '900')) * 1000;
   // after a restart the server may have been down for a while: give the video a fresh wait (the provider keeps
   // it for a day), and always ask at least once
@@ -320,7 +352,7 @@ export async function pollVideo(job, { uid, dir, orId: id, model: m, duration, e
     throw new MediaError(`Video download failed: ${await errorText(res)}`);
   }
   const bytes = Buffer.from(await res.arrayBuffer());
-  const cost = typeof st?.usage?.cost === 'number' ? st.usage.cost : EST.videoPerSecond * duration;
+  const cost = typeof st?.usage?.cost === 'number' ? st.usage.cost : fallback ?? est / MARKUP;
   charge(uid, cost * MARKUP - est, { direct: true }); // correct the estimate to the real cost
   logUsage({ uid, kind: 'video', model: m, via: 'openrouter', seconds: duration, cost, charged: cost * MARKUP, reported: typeof st?.usage?.cost === 'number' });
   return { ok: true, file: save(dir, bytes, 'video/mp4', 'clip'), model: m, seconds: duration, cost_usd: +(cost * MARKUP).toFixed(4) };

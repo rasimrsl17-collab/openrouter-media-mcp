@@ -40,11 +40,12 @@ or.post('/chat/completions', (req, res) => {
   res.write(`data: ${JSON.stringify({ choices: [], usage: { cost: 0.05 } })}\n\n`);
   res.end('data: [DONE]\n\n');
 });
-or.get('/models', (_q, res) => res.json({ data: [{ id: 'elevenlabs/eleven-v4-turbo', supported_voices: ['George', 'Rachel'] }] }));
+or.get('/models', (_q, res) => res.json({ data: [{ id: 'google/gemini-3.8-flash-tts', supported_voices: ['Kore', 'Puck'] }] }));
+or.get('/generation', (req, res) => (req.query.id === 'gen-tts-1' ? res.json({ data: { id: 'gen-tts-1', total_cost: 0.0021 } }) : res.status(404).json({ error: 'no' })));
 or.post('/audio/speech', (req, res) => {
   seen.push({ api: 'or', path: '/audio/speech', body: req.body });
   if (!req.body.voice) return res.status(400).json({ error: { message: 'voice is required for this model' } });
-  res.type('audio/mpeg').send(MP3);
+  res.set('x-generation-id', 'gen-tts-1').type('audio/mpeg').send(MP3);
 });
 
 // ---- LiteLLM

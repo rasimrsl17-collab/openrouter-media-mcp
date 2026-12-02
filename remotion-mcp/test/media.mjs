@@ -17,7 +17,7 @@ customers.set('tier-b', { spend: 0, budget_id: 'paid-tier' });
 fs.rmSync('/tmp/rm-media-data', { recursive: true, force: true });
 const env = { ...process.env, PORT: '3712', MCP_SHARED_SECRET: 'testsecret', DATA_DIR: '/tmp/rm-media-data', PUBLIC_BASE_URL: 'http://127.0.0.1:3712', MEDIA_INFO_ALLOW_HOSTS: '127.0.0.1:3712',
   LITELLM_URL: 'http://127.0.0.1:4778', LITELLM_MEDIA_KEY: 'media-key', LITELLM_ADMIN_KEY: 'admin-key', OPENROUTER_API_KEY: 'or-key',
-  OPENROUTER_BASE_URL: 'http://127.0.0.1:4777', VIDEO_MODELS: 'google/veo-3.1-lite', TTS_MODELS: 'elevenlabs/eleven-v4-turbo', COST_MARKUP: '1.5' };
+  OPENROUTER_BASE_URL: 'http://127.0.0.1:4777', VIDEO_MODELS: 'google/veo-3.1-lite', TTS_MODELS: 'google/gemini-3.8-flash-tts', COST_MARKUP: '1.5' };
 for (const k of ['HTTP_PROXY', 'HTTPS_PROXY', 'http_proxy', 'https_proxy']) delete env[k];
 let srv;
 let log = '';
@@ -88,12 +88,17 @@ assert.ok(rb.input_references[0].image_url.url.startsWith('data:image/png;base64
 await settle();
 ok('reference picture -> model that accepts references, own picture sent as data');
 
+await settle();
+const beforeSpeech = maxOf('user-1');
 r = J(await call(c, 'generate_speech', { text: 'Hello world, this is a test.' }));
 assert.equal(r.ok, true);
 assert.ok((await fetch(r.url)).ok);
 const voice = r.url;
-assert.equal(r.voice, 'George');
-ok('speech (direct), missing voice -> retried with a listed voice ' + JSON.stringify({ voice: r.voice, cost: r.cost_usd }));
+assert.equal(r.voice, 'Kore');
+await new Promise((res) => setTimeout(res, 3500)); // the real cost is read from OpenRouter after the call
+await settle();
+assert.ok(Math.abs(beforeSpeech - maxOf('user-1') - 0.0021 * 1.5) < 1e-6, String(beforeSpeech - maxOf('user-1')));
+ok('speech (Gemini TTS), missing voice -> retried with a listed voice; charged the real OpenRouter cost 0.0021 x 1.5');
 
 await settle();
 const beforeMusic = maxOf('user-1');
