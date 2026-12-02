@@ -79,10 +79,9 @@ assert.ok(!/alice|bob/.test(accounts[0].external_id + accounts[1].external_id), 
 ok('each user connects and sees only their own accounts (owner key is a hash, not the user id)');
 
 // an own file: a preview frame
-const p = (await call(A, 'create_project', { name: 'post', width: 320, height: 240, duration_seconds: 1 })).j;
-const st = (await call(A, 'render_still', { project_id: p.project_id, frame: 0 }));
-const stillUrl = st.j?.result?.url;
-assert.ok(stillUrl, JSON.stringify(st).slice(0, 400));
+let ed = (await call(A, 'make_video', { scenes: [{ color: '#202040', seconds: 1, text: 'hi' }], wait_seconds: 60 })).j;
+const stillUrl = ed?.result?.url;
+assert.ok(stillUrl, JSON.stringify(ed).slice(0, 400));
 
 r = await call(A, 'social_post', { caption: 'hi', media_urls: [stillUrl], account_ids: [bAcc[0].id] });
 assert.ok(r.err && /not this user's/.test(r.err), r.err);

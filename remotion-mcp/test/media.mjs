@@ -54,7 +54,7 @@ const settle = async () => {
 let c = await conn('user-1');
 
 const names = (await c.listTools()).tools.map((t) => t.name);
-for (const t of ['generate_image', 'generate_video', 'generate_speech', 'generate_music', 'credit_status', 'create_project', 'render_video']) assert.ok(names.includes(t), t);
+for (const t of ['generate_image', 'generate_video', 'generate_speech', 'generate_music', 'credit_status', 'make_video', 'extend_audio', 'job_status']) assert.ok(names.includes(t), t);
 ok('tools: ' + names.length);
 
 // picture through LiteLLM: LiteLLM charges 0.007 itself, the MCP charges the markup part (0.0035)
@@ -199,26 +199,24 @@ ok('not enough credit -> refused; free plan -> refused');
 }
 
 // use all of it in a Remotion video
-const p = J(await call(c, 'create_project', { name: 'media test', width: 720, height: 1280, duration_seconds: 4 }));
-await call(c, 'write_files', { project_id: p.project_id, files: [
-  { path: 'src/Root.tsx', content: `import {Composition} from 'remotion';\nimport {Main} from './Main';\nexport const RemotionRoot = () => <Composition id="Main" component={Main} width={720} height={1280} fps={30} durationInFrames={120} />;\n` },
-  { path: 'src/Main.tsx', content: `import {AbsoluteFill, Audio, Img, OffthreadVideo, Sequence} from 'remotion';
-export const Main = () => (<AbsoluteFill>
-  <Sequence durationInFrames={60}><Img src="${pic}" style={{width: '100%', height: '100%'}} /></Sequence>
-  <Sequence from={60}><OffthreadVideo src="${clip}" muted /></Sequence>
-  <Audio src="${music}" volume={0.4} /><Audio src="${voice}" />
-</AbsoluteFill>);\n` },
-] });
-v = J(await call(c, 'render_video', { project_id: p.project_id, wait_seconds: 200 }));
+v = J(await call(c, 'make_video', {
+  format: '9:16',
+  scenes: [
+    { color: '#0b1020', seconds: 1.5, text: 'Velorafy — bütün AI modelləri', text_position: 'center' },
+    { url: pic, seconds: 1.5, text: 'Sənin dilində' },
+    { url: clip, keep_audio: false },
+  ],
+  music_url: music, voice_url: voice, wait_seconds: 200,
+}));
 v = await wait(c, v);
 assert.equal(v.state, 'done', JSON.stringify(v));
 const f = '/tmp/rm-media.mp4';
-fs.writeFileSync(f, Buffer.from(await (await fetch(v.result.video)).arrayBuffer()));
+fs.writeFileSync(f, Buffer.from(await (await fetch(v.result.url)).arrayBuffer()));
 const info = JSON.parse(execFileSync('ffprobe', ['-v', 'error', '-show_streams', '-show_format', '-of', 'json', f]));
 assert.ok(info.streams.some((x) => x.codec_type === 'audio'));
 execFileSync('ffmpeg', ['-loglevel', 'error', '-y', '-ss', '1', '-i', f, '-frames:v', '1', '/tmp/rm-media-a.png']);
 execFileSync('ffmpeg', ['-loglevel', 'error', '-y', '-ss', '3', '-i', f, '-frames:v', '1', '/tmp/rm-media-b.png']);
-ok(`rendered a video from the AI picture, clip, music and voice: ${info.format.duration}s with sound`);
+ok(`edited a video (FFmpeg) from a colour scene, the AI picture, clip, music and voice: ${info.format.duration}s with sound`);
 
 console.log(`ALL ${n} CHECKS PASSED`);
 srv.kill();

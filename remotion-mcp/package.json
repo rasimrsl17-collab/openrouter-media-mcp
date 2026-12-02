@@ -3,9 +3,9 @@
   "version": "1.0.0",
   "private": true,
   "type": "module",
-  "description": "MCP server: the agent writes Remotion (React) code for every video and renders it",
+  "description": "studio MCP: AI media (LiteLLM/OpenRouter), FFmpeg video editing, social posting",
   "main": "server.js",
-  "scripts": { "start": "node server.js", "test": "node test/e2e.mjs" },
+  "scripts": { "start": "node server.js", "test": "node test/edit.mjs && node test/media.mjs && node test/social.mjs" },
   "engines": { "node": ">=20" },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.2",

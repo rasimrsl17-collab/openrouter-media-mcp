@@ -1,22 +1,21 @@
-# studio MCP (Remotion)
+# studio MCP
 
-An MCP server for LibreChat agents. The agent writes Remotion (React) code for every video; the server checks
-it (TypeScript + loading the compositions in the browser), renders stills to look at, and renders the mp4.
-Paid AI media for the code: pictures and music go through LiteLLM (cost charged to the user's LiteLLM
-balance by LiteLLM); video, speech and Flux 3 Klein go direct to OpenRouter and their cost is taken off the same
-balance (the customer's max_budget is lowered).
+An MCP server for LibreChat agents: AI media through LiteLLM/OpenRouter (paid from each user's LiteLLM balance),
+fast video editing with FFmpeg (no browser), and posting to the user's own social accounts (Post for Me).
 
-- `remotion-mcp/` — the server (`server.js`), the Remotion worker (`worker.mjs`), the agent guide (`guide.md`),
-  the shared Remotion packages (`remotion-base/`), Dockerfile, tests (`test/run-local.sh`).
-- `deploy/litellm-add-media.sh` — on the LiteLLM server: adds the media models, creates the MCP's key.
-- `deploy/remove-old-mcps.sh` — on the LibreChat server: removes the old openrouter-media and studio MCPs.
+- `remotion-mcp/` — the server (`server.js`), FFmpeg editing (`editor.js`), AI media (`media.js`, prices in
+  `prices.js`), credit (`budget.js`), social posting (`social.js`), the agent guide (`guide.md`), Dockerfile, tests
+  (`test/edit.mjs`, `test/media.mjs`, `test/social.mjs`). The folder, container and volume keep their old
+  names (remotion-mcp, remotion-data) so existing installs and links keep working.
+- `deploy/litellm-add-media.sh` — on the LiteLLM server: adds the media models and the MCP's key.
 - `deploy/install-remotion-mcp.sh` — on the LibreChat server: installs this MCP.
 - `deploy/remotion-agent-instructions.md` — instructions to paste into the agent.
+- Read-only checks: `deploy/diag-media.sh`, `deploy/credit-audit.sh`, `deploy/model-prices.sh`, `deploy/list-tools.sh`.
 
-Tools: `generate_image`, `generate_video`, `generate_speech`, `generate_music`, `credit_status`, `remotion_guide`, `create_project`, `write_files`, `read_file`, `list_projects`, `check_project`,
-`render_still`, `render_video`, `job_status`, `cancel_job`, `get_media_info`.
+Tools: `studio_guide`, `make_video`, `extend_audio`, `job_status`, `cancel_job`, `generate_image`, `generate_video`,
+`generate_speech`, `generate_music`, `credit_status`, `get_media_info`, and with a Post for Me key `social_accounts`,
+`social_connect_account`, `social_post`, `social_post_status`.
 
-Limits (env): `RENDER_MAX_SECONDS` 180, `MAX_SIDE` 1920, `RENDER_PARALLEL` 2, `REMOTION_CONCURRENCY` 2,
-`RENDERS_PER_DAY` 20, `MIN_FREE_MB` 1200, `RENDER_TIMEOUT_SECONDS` 1800.
-
-Remotion is under the Remotion License (a company license is needed above the free tier).
+Limits (env): `EDIT_MAX_SECONDS` 600, `EDIT_MAX_SCENES` 200, `EDITS_PER_DAY` 30, `EDIT_PARALLEL` 1,
+`MAX_CLIP_SECONDS` 30 (and each video model's own limit), `POSTS_PER_DAY` 10, `DIRECT_USD_PER_DAY` 30,
+`DIRECT_USD_PER_USER_DAY` 10, `RETENTION_DAYS` 14.

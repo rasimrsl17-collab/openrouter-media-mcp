@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
-# Installs the remotion MCP (Remotion + paid AI media through LiteLLM) next to a Docker-based LibreChat.
+# Installs the studio MCP (paid AI media through LiteLLM/OpenRouter + FFmpeg video editing + social posting)
+# next to a Docker-based LibreChat. Container/volume names stay remotion-mcp / remotion-data (older installs).
 # Run deploy/remove-old-mcps.sh first, and deploy/litellm-add-media.sh on the LiteLLM server.
 #
 #   0. settings: from openrouter-media-mcp/.env (OpenRouter key, LiteLLM, models) + the new LiteLLM media key
 #   1. checks the LiteLLM connection and keys
-#   2. builds and runs remotion-mcp on LibreChat's Docker network (volume remotion-data), test render
+#   2. builds and runs remotion-mcp on LibreChat's Docker network (volume remotion-data), FFmpeg test video
 #   3. librechat.yaml: adds remotion
 #   4. nginx: adds /remotion/files/ (video links), reloads
 #   5. restarts LibreChat-API and checks
@@ -128,12 +129,10 @@ umask 077
   echo "ESTIMATE_TTS_USD_PER_1K_CHARS=$(pick ESTIMATE_TTS_USD_PER_1K_CHARS ESTIMATE_TTS_USD_PER_1K_CHARS 0.03)"
   echo "ESTIMATE_MUSIC_USD=$(pick ESTIMATE_MUSIC_USD ESTIMATE_MUSIC_USD 0.08)"
   echo "DIRECT_USD_PER_DAY=$(pick DIRECT_USD_PER_DAY '' 30)"
-  # speed: one video at a time with all the CPU (set RENDER_PARALLEL / REMOTION_CONCURRENCY when running this
-  # script to change it; empty concurrency = CPUs - 1)
-  echo "RENDER_PARALLEL=${RENDER_PARALLEL:-1}"
-  echo "REMOTION_CONCURRENCY=${REMOTION_CONCURRENCY:-}"
-  echo "RENDER_MAX_SECONDS=$(pick RENDER_MAX_SECONDS '' 180)" # longest Remotion video (not the AI clip length)
-  echo "RENDERS_PER_DAY=$(pick RENDERS_PER_DAY '' 20)"
+  # FFmpeg editing: longest video 10 minutes, edits per user per day
+  echo "EDIT_MAX_SECONDS=${EDIT_MAX_SECONDS:-600}"
+  echo "EDITS_PER_DAY=$(pick EDITS_PER_DAY '' 30)"
+  echo "MAX_CLIP_SECONDS=${MAX_CLIP_SECONDS:-30}"
 } > "$ENVF.new"
 mv "$ENVF.new" "$ENVF"
 grep -E '^(VIDEO_MODELS|TTS_MODELS|IMAGE_MODELS_LITELLM|IMAGE_MODELS_DIRECT|MUSIC_MODELS_LITELLM|COST_MARKUP)=' "$ENVF"
@@ -167,24 +166,14 @@ for i in $(seq 1 30); do
   sleep 2
 done
 if [ "$OK" != yes ]; then docker logs --tail 40 "$NAME"; red "remotion-mcp başlamadı"; exit 1; fi
-echo "Render yoxlaması (test videosu)..."
-docker exec -u studio-render "$NAME" env -i PATH=/usr/local/bin:/usr/bin:/bin HOME=/tmp \
-  REMOTION_BROWSER_EXECUTABLE=/app/chrome-wrapper.sh REMOTION_CHROME_REAL="$(docker exec "$NAME" printenv REMOTION_CHROME_REAL)" \
-  sh -c 'set -e; d=/tmp/selftest; rm -rf $d; mkdir -p $d/src; ln -s /app/remotion-base/node_modules $d/node_modules
-cat > $d/src/index.ts <<X
-import {registerRoot} from "remotion"; import {R} from "./Root"; registerRoot(R);
-X
-cat > $d/src/Root.tsx <<X
-import {AbsoluteFill, Composition, interpolate, useCurrentFrame} from "remotion";
-const M = () => { const f = useCurrentFrame(); return <AbsoluteFill style={{background: "#123", color: "white", fontSize: 80, justifyContent: "center", alignItems: "center", opacity: interpolate(f, [0, 15], [0, 1])}}>Remotion OK</AbsoluteFill>; };
-export const R = () => <Composition id="T" component={M} width={540} height={960} fps={30} durationInFrames={30} />;
-X
-cd /app && printf "{\"mode\":\"render\",\"project\":\"%s\",\"composition\":\"T\",\"out\":\"%s/t.mp4\",\"result\":\"%s/r.json\",\"progress\":\"%s/p\",\"maxSeconds\":10,\"maxSide\":1920,\"concurrency\":1}" $d $d $d $d > $d/job.json
-node worker.mjs $d/job.json; cat $d/r.json'
-echo
-if ! docker exec "$NAME" sh -c 'grep -q "\"ok\":true" /tmp/selftest/r.json'; then red "Test render alınmadı (yuxarıdakı xətaya bax)"; exit 1; fi
+echo "Montaj yoxlaması (FFmpeg test videosu: yazı + keçid + səs)..."
+docker exec "$NAME" sh -c 'set -e; d=/tmp/selftest; rm -rf $d; mkdir -p $d; printf "Velorafy — ə ğ ş ç ö ü ı" > $d/t.txt
+ffmpeg -hide_banner -loglevel error -y -f lavfi -i color=c=0x101830:s=540x960:r=30:d=2 -f lavfi -i sine=f=330:d=2 \
+  -vf "drawtext=fontfile=/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf:textfile=$d/t.txt:fontsize=40:fontcolor=white:x=(w-text_w)/2:y=(h-text_h)/2,fade=t=in:d=0.4,format=yuv420p" \
+  -c:v libx264 -preset veryfast -c:a aac -shortest $d/t.mp4
+ffprobe -v error -show_entries format=duration -of csv=p=0 $d/t.mp4' || { red "FFmpeg test videosu alınmadı (yuxarıdakı xətaya bax)"; exit 1; }
 docker exec "$NAME" rm -rf /tmp/selftest
-green "OK — Remotion serverdə video render edir"
+green "OK — FFmpeg serverdə video montaj edir"
 
 step "3/5 librechat.yaml"
 STUDIO_SECRET="$SECRET" python3 "$REPO/deploy/lcyaml.py" "$YAML" add-studio || { restore; exit 1; }

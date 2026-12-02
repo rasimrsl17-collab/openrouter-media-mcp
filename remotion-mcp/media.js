@@ -27,7 +27,7 @@ const MUSIC_VIA = env('MUSIC_VIA', 'litellm');
 // LiteLLM model name -> OpenRouter id, for MUSIC_VIA=direct
 const MUSIC_OPENROUTER_ID = (m) => (m.includes('/') ? m : `google/${m}`);
 const RESOLUTIONS = list('ALLOWED_VIDEO_RESOLUTIONS', '480p,720p');
-const MAX_CLIP = Number(env('MAX_CLIP_SECONDS', '10'));
+const MAX_CLIP = Number(env('MAX_CLIP_SECONDS', '30')); // each model's own longest clip applies too (15-30 s)
 const EST = {
   image: Number(env('ESTIMATE_IMAGE_USD', '0.08')),
   videoPerSecond: Number(env('ESTIMATE_VIDEO_USD_PER_SECOND', '0.08')),

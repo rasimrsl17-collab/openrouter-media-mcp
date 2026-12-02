@@ -1,7 +1,5 @@
-// Outbound filter for agent-written code.
-// - Chrome renders through startEgressProxy (chrome-wrapper.sh points it here).
-// - Node code that fetches on behalf of the video (Remotion's asset/OffthreadVideo downloads in the worker,
-//   get_media_info) uses safeLookup / installSocketGuard / safeDownload, so it cannot reach internal addresses.
+// Outbound address filter. get_media_info downloads links with safeDownload, which cannot reach internal addresses.
+// (installSocketGuard / startEgressProxy are not used since the Remotion renderer was removed.)
 // Refused: private, loopback (except where allowed), link-local (cloud metadata), CGNAT, test, multicast,
 // reserved, and IPv6 forms that embed IPv4 (mapped, compatible, NAT64, 6to4).
 
