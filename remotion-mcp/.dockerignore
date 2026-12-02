@@ -1,3 +1,4 @@
 node_modules
 remotion-base/node_modules
 test
+!test/smoke.mjs
