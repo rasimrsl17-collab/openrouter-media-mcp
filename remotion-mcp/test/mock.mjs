@@ -47,6 +47,10 @@ or.post('/audio/speech', (req, res) => {
   if (req.body.model.startsWith('google/gemini') && req.body.response_format === 'mp3')
     return res.status(400).json({ error: { message: 'response_format "mp3" is not supported by this provider. Supported: pcm, wav.' } });
   if (!req.body.voice) return res.status(400).json({ error: { message: 'voice is required for this model' } });
+  // like the real Gemini TTS: an unknown voice only gives a generic message
+  if (req.body.model.startsWith('google/gemini') && !['Kore', 'Puck'].includes(req.body.voice))
+    return res.status(400).json({ error: { message: 'Request contains an invalid argument.' } });
+  if (req.body.input.length > 1500) return res.status(400).json({ error: { message: 'Request contains an invalid argument.' } });
   res.set('x-generation-id', 'gen-tts-1').type('audio/mpeg').send(MP3);
 });
 

@@ -212,11 +212,56 @@ async function generationCost(id) {
   return null;
 }
 
-function settleSpeech(uid, m, genId, held, chars) {
-  generationCost(genId).then((real) => {
+function settleSpeech(uid, m, genIds, held, chars) {
+  Promise.all(genIds.map(generationCost)).then((costs) => {
+    const real = costs.every((c) => c !== null) ? costs.reduce((a, b) => a + b, 0) : null;
     if (real !== null) charge(uid, real * MARKUP - held * MARKUP, { direct: true });
-    logUsage({ uid, kind: 'speech', model: m, via: 'openrouter', chars, cost: real ?? held, charged: (real ?? held) * MARKUP, reported: real !== null, generation: genId });
+    logUsage({ uid, kind: 'speech', model: m, via: 'openrouter', chars, parts: genIds.length, cost: real ?? held, charged: (real ?? held) * MARKUP, reported: real !== null });
   });
+}
+
+/** Splits long text at sentence ends into pieces the speech services accept in one request. */
+function speechChunks(text, max = 1200) {
+  const out = [];
+  let cur = '';
+  for (const s of String(text).match(/[^.!?…\n]+[.!?…]*\s*|\n+/g) || [String(text)]) {
+    if (cur && (cur + s).length > max) {
+      out.push(cur.trim());
+      cur = '';
+    }
+    if (s.length > max) {
+      for (let k = 0; k < s.length; k += max) out.push(s.slice(k, k + max).trim());
+    } else cur += s;
+  }
+  if (cur.trim()) out.push(cur.trim());
+  return out.filter(Boolean);
+}
+
+/** One speech request; fixes a refused format or voice and asks again (at most twice). */
+async function speakOnce(m, text, voice) {
+  const body = { model: m, input: text, response_format: m.startsWith('google/gemini') ? 'wav' : 'mp3', ...(voice ? { voice } : {}) };
+  for (let tries = 0; ; tries++) {
+    const res = await or('/audio/speech', { method: 'POST', body });
+    if (res.ok) return { bytes: Buffer.from(await res.arrayBuffer()), genId: res.headers.get('x-generation-id'), body };
+    const msg = await errorText(res);
+    if (res.status !== 400 || tries >= 2) throw new MediaError(`Speech failed (${m}): ${msg}`);
+    if (/response_format/i.test(msg) && body.response_format !== 'wav' && /wav/i.test(msg)) {
+      body.response_format = 'wav';
+      continue;
+    }
+    // a voice the model does not have (the message may only say "invalid argument"): use one it lists
+    const voices = await speechVoices(m);
+    const fallback = voices.find((x) => x.toLowerCase() === String(DEFAULT_VOICE).toLowerCase()) || voices[0];
+    if (body.voice && fallback && body.voice !== fallback) {
+      body.voice = fallback;
+      continue;
+    }
+    if (!body.voice && fallback) {
+      body.voice = fallback;
+      continue;
+    }
+    throw new MediaError(`Speech failed (${m}): ${msg}`);
+  }
 }
 
 export async function generateSpeech(uid, dir, { text, voice, model }) {
@@ -226,36 +271,39 @@ export async function generateSpeech(uid, dir, { text, voice, model }) {
   const cost = Math.max(0.001, (text.length / 1000) * (PRICES.speechHoldPer1kChars[m] ?? EST.ttsPer1k));
   const release = await hold(uid, cost * MARKUP, { direct: true });
   try {
-    // Gemini TTS gives only pcm/wav; mp3 for the others
-    const body = { model: m, input: text, response_format: m.startsWith('google/gemini') ? 'wav' : 'mp3' };
-    const v = voice || DEFAULT_VOICE;
-    if (v) body.voice = v;
-    // some providers refuse mp3 (Gemini: pcm, wav) or need a voice from their list: fix that and ask again (twice at most)
-    let res;
-    for (let tries = 0; ; tries++) {
-      res = await or('/audio/speech', { method: 'POST', body });
-      if (res.status !== 400 || tries >= 2) break;
-      const msg = await errorText(res);
-      if (/response_format/i.test(msg) && body.response_format !== 'wav' && /wav/i.test(msg)) {
-        body.response_format = 'wav';
-        continue;
-      }
-      if (/voice/i.test(msg)) {
-        const pickVoice = (await speechVoices(m)).find((x) => x !== body.voice);
-        if (pickVoice) {
-          body.voice = pickVoice;
-          continue;
-        }
-      }
-      throw new MediaError(`Speech failed (${m}): ${msg}`);
+    // only a voice this model lists (case fixed); an unknown one is replaced by the default voice
+    const voices = await speechVoices(m);
+    let v = voice || DEFAULT_VOICE || '';
+    let note;
+    if (v && voices.length) {
+      const hit = voices.find((x) => x.toLowerCase() === v.toLowerCase());
+      if (!hit) {
+        note = `voice "${v}" does not exist for this model; used ${DEFAULT_VOICE || voices[0]}. Voices: ${voices.slice(0, 30).join(', ')}`;
+        v = voices.find((x) => x.toLowerCase() === String(DEFAULT_VOICE).toLowerCase()) || voices[0];
+      } else v = hit;
     }
-    if (!res.ok) throw new MediaError(`Speech failed (${m}): ${await errorText(res)}`);
-    const bytes = Buffer.from(await res.arrayBuffer());
-    const genId = res.headers.get('x-generation-id');
+    // long text (a long voice-over) in pieces, joined into one file
+    const parts = [];
+    for (const piece of speechChunks(text)) {
+      const r = await speakOnce(m, piece, v);
+      v = r.body.voice || v;
+      parts.push(r);
+    }
     charge(uid, cost * MARKUP, { direct: true }); // the hold becomes a charge now, corrected to the real cost below
-    settleSpeech(uid, m, genId, cost, text.length);
-    const type = body.response_format === 'wav' ? 'audio/wav' : 'audio/mpeg';
-    return { file: save(dir, bytes, type, 'voice'), model: m, voice: body.voice || null };
+    settleSpeech(uid, m, parts.map((p) => p.genId), cost, text.length);
+    const wav = parts[0].body.response_format === 'wav';
+    let file;
+    if (parts.length === 1) file = save(dir, parts[0].bytes, wav ? 'audio/wav' : 'audio/mpeg', 'voice');
+    else {
+      const tmp = parts.map((p, i) => save(dir, p.bytes, wav ? 'audio/wav' : 'audio/mpeg', `vpart${i}`));
+      file = path.join(dir, `voice-${Date.now()}-${crypto.randomBytes(3).toString('hex')}.wav`);
+      const ins = tmp.flatMap((f) => ['-i', f]);
+      await promisify(execFile)(env('FFMPEG_BIN', 'ffmpeg'), ['-hide_banner', '-loglevel', 'error', '-y', ...ins, '-filter_complex',
+        `${tmp.map((_f, i) => `[${i}:a]aresample=24000,aformat=channel_layouts=mono[a${i}]`).join(';')};${tmp.map((_f, i) => `[a${i}]`).join('')}concat=n=${tmp.length}:v=0:a=1[o]`,
+        '-map', '[o]', file], { timeout: 300_000 });
+      for (const f of tmp) fs.rmSync(f, { force: true });
+    }
+    return { file, model: m, voice: v || null, ...(note ? { note } : {}) };
   } finally {
     release();
   }

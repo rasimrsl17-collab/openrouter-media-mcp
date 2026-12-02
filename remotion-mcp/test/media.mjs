@@ -103,6 +103,16 @@ await settle();
 assert.ok(Math.abs(beforeSpeech - maxOf('user-1') - 0.0021 * 1.5) < 1e-6, String(beforeSpeech - maxOf('user-1')));
 ok('speech (Gemini TTS), missing voice -> retried with a listed voice; charged the real OpenRouter cost 0.0021 x 1.5');
 
+// an invented voice name and a long text (several requests joined into one file)
+r = J(await call(c, 'generate_speech', { text: 'Bu uzun bir cümlədir və səsləndirmə üçün yazılıb. '.repeat(90), voice: 'Azerbaijani female' }));
+assert.equal(r.ok, true, JSON.stringify(r));
+assert.equal(r.voice, 'Kore');
+assert.ok(/does not exist/.test(r.note), r.note);
+const sp = seen.filter((x) => x.path === '/audio/speech').slice(-4);
+assert.ok(sp.every((x) => x.body.input.length <= 1200 && x.body.voice === 'Kore'), JSON.stringify(sp.map((x) => [x.body.input.length, x.body.voice])));
+assert.ok(r.url.endsWith('.wav') && (await fetch(r.url)).ok);
+ok(`speech: unknown voice replaced by the default (Kore), ${'Bu uzun bir cümlədir və səsləndirmə üçün yazılıb. '.length * 90} chars read in pieces and joined`);
+
 await settle();
 const beforeMusic = maxOf('user-1');
 r = J(await call(c, 'generate_music', { prompt: 'calm piano, instrumental' }));

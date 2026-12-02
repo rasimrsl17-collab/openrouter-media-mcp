@@ -422,13 +422,13 @@ const tools = {
   generate_speech: {
     description: 'Read text aloud with an AI voice (paid). Any language. Returns an audio link (voice_url of make_video); use get_media_info for its length.',
     schema: z.object({
-      text: z.string().min(1).max(5000),
-      voice: z.string().max(80).optional().describe('Voice id; leave out for the default voice'),
+      text: z.string().min(1).max(12000).describe('long text (a long voice-over) is read in pieces and joined into one file'),
+      voice: z.string().max(80).optional().describe('Leave out for the default voice. Only a voice name the model lists; an unknown name is replaced by the default'),
       model: z.enum(media.TTS_MODELS.length ? media.TTS_MODELS : ['none']).optional(),
     }),
     run: async (a, uid) => {
       const r = await media.generateSpeech(uid, mediaDir(uid), a);
-      return { ok: true, url: fileUrl(uid, r.file), voice: r.voice };
+      return { ok: true, url: fileUrl(uid, r.file), voice: r.voice, ...(r.note ? { note: r.note } : {}) };
     },
   },
 

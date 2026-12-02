@@ -81,6 +81,10 @@ await step('generate_music (short clip model)', async () => {
 await step('generate_speech (Azerbaijani)', async () => {
   voice = (await call('generate_speech', { text: 'Salam! Velorafy Studio yoxlaması.' })).url;
   await check(voice, { audio: true, minSeconds: 0.5 });
+  // an invented voice name (agents do this) must not fail
+  const r = await call('generate_speech', { text: 'Səs adı səhv verilsə də işləməlidir.', voice: 'Azerbaijani female' });
+  await check(r.url, { audio: true, minSeconds: 0.5 });
+  return `invented voice -> ${r.voice}`;
 });
 if (!SKIP_VIDEO) {
   await step('generate_video (default = cheapest model, lowest resolution, 3 s)', async () => {
