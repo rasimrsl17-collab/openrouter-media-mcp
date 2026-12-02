@@ -304,7 +304,7 @@ const tools = {
       music_volume: z.number().min(0).max(2).optional().describe('default 0.25 with a voice-over, else 0.8'),
       voice_url: z.string().url().optional(),
       voice_start: z.number().min(0).max(600).default(0).describe('seconds from the start when the voice-over begins'),
-      wait_seconds: z.number().int().min(0).max(WAIT_MAX).default(120),
+      wait_seconds: z.number().int().min(0).max(WAIT_MAX).default(WAIT_MAX),
     }),
     run: async (a, uid, signal) => {
       if (!take(uid, 'edit', 0)) throw new UserError(`Daily limit of edited videos reached (${LIMITS.edit}).`);
@@ -345,7 +345,7 @@ const tools = {
     description:
       'Make a longer track from music made in this chat by repeating it with soft crossfades (no AI cost), up to 10 minutes. ' +
       'make_video already loops music by itself; use this when the user wants a long music file.',
-    schema: z.object({ url: z.string().url(), seconds: z.number().min(5).max(600), wait_seconds: z.number().int().min(0).max(WAIT_MAX).default(120) }),
+    schema: z.object({ url: z.string().url(), seconds: z.number().min(5).max(600), wait_seconds: z.number().int().min(0).max(WAIT_MAX).default(WAIT_MAX) }),
     run: async (a, uid, signal) => {
       const file = mine(uid, a.url, 'url');
       const out = path.join(mediaDir(uid), `long-${Date.now()}-${crypto.randomBytes(3).toString('hex')}.mp3`);
@@ -446,7 +446,7 @@ const tools = {
         .describe('leave out = the lowest (cheapest, 480p or lower); 720p/1080p only when the user asked for it'),
       model: z.enum(media.VIDEO_MODELS.length ? media.VIDEO_MODELS : ['none']).optional()
         .describe('leave out = the cheapest model; another one only when the user asked for it'),
-      wait_seconds: z.number().int().min(0).max(WAIT_MAX).default(60),
+      wait_seconds: z.number().int().min(0).max(WAIT_MAX).default(WAIT_MAX),
     }),
     run: async (a, uid, signal) => {
       if (!media.VIDEO_MODELS.length) throw new UserError('Video is not set up on this server.');
