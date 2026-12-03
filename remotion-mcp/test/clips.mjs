@@ -7,6 +7,8 @@ import express from 'express';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { start, customers, maxOf, seen } from './mock.mjs';
+import { alignWords } from '../clips.js';
+import { spokenText } from '../media.js';
 
 process.chdir(new URL('..', import.meta.url).pathname);
 await start();
@@ -176,6 +178,19 @@ assert.equal(fs.statSync(`${D}/users/${up.url.split('/files/')[1]}`).size, fs.st
 assert.ok((await ucall('my_uploads', { name: '../someoneelse' })).error);
 assert.equal((await call('my_uploads', {})).error ? 'refused' : 'listed', 'refused', 'a non-LibreChat id cannot list uploads');
 ok("chat uploads: listed newest first with their real names, copied into the chat as a usable link; other users' folders unreachable");
+
+{
+  const heard = [['Salam,', 0, 0.4], ['velografi', 0.5, 1.1], ['studiya', 1.2, 1.7], ['yoxlaması.', 1.8, 2.5]].map(([word, start, end]) => ({ word, start, end }));
+  const al = alignWords('Salam! Velorafy Studio yoxlaması.', heard);
+  assert.deepEqual(al.map((w) => w.word), ['Salam!', 'Velorafy', 'Studio', 'yoxlaması.']);
+  assert.deepEqual(al.map((w) => w.start), [0, 0.5, 1.2, 1.8]);
+  const gap = alignWords('Bu gün Velorafy ilə video hazırlayın', [['Bu', 0, 0.2], ['hazırlayın', 3, 3.6]].map(([word, start, end]) => ({ word, start, end })));
+  assert.equal(gap.length, 6);
+  assert.ok(gap.every((w, i) => i === 0 || w.start >= gap[i - 1].start), 'times in order');
+  assert.ok(gap[2].start > 0.2 && gap[2].end < 3, 'missing words spread between neighbours');
+  assert.equal(spokenText('Velorafy Studio, velorafy.com', [{ word: 'Velorafy', as: 'Velorafay' }]), 'Velorafay Studio, Velorafay.com');
+  ok('captions show the script words with heard times (brand names spelled right); pronunciation list changes only the spoken text');
+}
 
 console.log(`ALL ${n} CLIP CHECKS PASSED`);
 process.exit(0);

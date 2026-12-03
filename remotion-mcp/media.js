@@ -266,7 +266,21 @@ async function speakOnce(m, text, voice) {
   }
 }
 
-export async function generateSpeech(uid, dir, { text, voice, model }) {
+// how names are read aloud: "Velorafy=Velorafay;GPT=ci pi ti" (server setting) plus the agent's own `say` list.
+// Only the spoken text changes; captions keep the words as written (the script is saved next to the voice file).
+const PRONOUNCE = env('TTS_PRONOUNCE', '').split(';').map((x) => x.split('=').map((s) => s.trim())).filter((x) => x.length === 2 && x[0] && x[1]);
+const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+export function spokenText(text, say = []) {
+  let out = text;
+  for (const [word, as] of [...PRONOUNCE, ...say.map((s) => [s.word, s.as])]) {
+    if (!word || !as) continue;
+    out = out.replace(new RegExp(`(?<![\\p{L}\\p{N}])${escapeRe(word)}(?![\\p{L}\\p{N}])`, 'giu'), as);
+  }
+  return out;
+}
+
+export async function generateSpeech(uid, dir, { text: script, voice, model, say }) {
+  const text = spokenText(script, say);
   const m = model || TTS_MODELS[0];
   if (!TTS_MODELS.includes(m)) throw new MediaError(`Unknown voice model ${m}. Use one of: ${TTS_MODELS.join(', ')}`);
   // held first; the real cost is read from OpenRouter afterwards (speech answers are audio, without a cost field)
@@ -305,6 +319,9 @@ export async function generateSpeech(uid, dir, { text, voice, model }) {
         '-map', '[o]', file], { timeout: 300_000 });
       for (const f of tmp) fs.rmSync(f, { force: true });
     }
+    try {
+      fs.writeFileSync(`${file}.json`, JSON.stringify({ text: script })); // the words as written, for captions
+    } catch {}
     return { file, model: m, voice: v || null, ...(note ? { note } : {}) };
   } finally {
     release();

@@ -118,3 +118,54 @@ export function snapToWords(words, start, end) {
   if (over) e = over.end;
   return { start: Math.max(0, +(s - 0.1).toFixed(2)), end: +(e + 0.25).toFixed(2) };
 }
+
+/**
+ * Captions from the real script: speech-to-text gives the times, the script gives the words (brand names and
+ * spelling as written). Words are matched in order (equal, or close: same start and similar length); script
+ * words without a match get times spread between their matched neighbours. Returns [{word, start, end}].
+ */
+export function alignWords(script, heard) {
+  const shown = String(script).split(/\s+/).filter(Boolean);
+  const norm = (w) => String(w).toLowerCase().normalize('NFC').replace(/[^\p{L}\p{N}]/gu, '');
+  const a = shown.map(norm);
+  const b = heard.map((w) => norm(w.word));
+  if (!shown.length || !heard.length) return heard;
+  const close = (x, y) => x === y || (x.length > 2 && y.length > 2 && x.slice(0, 3) === y.slice(0, 3) && Math.abs(x.length - y.length) <= 3);
+  // longest common subsequence (n*m is small: a 10-minute voice-over is ~1500 words)
+  const n = a.length;
+  const m = b.length;
+  const L = Array.from({ length: n + 1 }, () => new Uint16Array(m + 1));
+  for (let i = n - 1; i >= 0; i--)
+    for (let j = m - 1; j >= 0; j--) L[i][j] = close(a[i], b[j]) ? L[i + 1][j + 1] + 1 : Math.max(L[i + 1][j], L[i][j + 1]);
+  const time = new Array(n).fill(null);
+  for (let i = 0, j = 0; i < n && j < m; ) {
+    if (close(a[i], b[j])) {
+      time[i] = { start: heard[j].start, end: heard[j].end };
+      i++;
+      j++;
+    } else if (L[i + 1][j] >= L[i][j + 1]) i++;
+    else j++;
+  }
+  if (time.every((x) => !x)) return heard; // nothing matched: the heard words are the best there is
+  const out = [];
+  for (let i = 0; i < n; ) {
+    if (time[i]) {
+      out.push({ word: shown[i], ...time[i] });
+      i++;
+      continue;
+    }
+    let k = i;
+    while (k < n && !time[k]) k++;
+    const from = i > 0 ? time[i - 1].end : Math.max(0, (time[k]?.start ?? 0) - 0.4 * (k - i));
+    const to = k < n ? time[k].start : (time[i - 1]?.end ?? 0) + 0.4 * (k - i);
+    const chars = shown.slice(i, k).reduce((s, w) => s + w.length, 0) || 1;
+    let at = from;
+    for (let x = i; x < k; x++) {
+      const d = (Math.max(0.05, to - from) * shown[x].length) / chars;
+      out.push({ word: shown[x], start: +at.toFixed(2), end: +(at + d).toFixed(2) });
+      at += d;
+    }
+    i = k;
+  }
+  return out;
+}

@@ -38,6 +38,11 @@ one complete idea, clear end, 20–60 s, start/end on sentence times; as many as
 `cut_clips` with a short hook `title` per clip in the video's language -> answer with the clip links and one line per
 clip on why it works. Ask nothing else unless the link is missing.
 
+Voice-over: write numbers, abbreviations and brand names as they should sound, or pass `say` in `generate_speech`
+(e.g. [{"word":"Velorafy","as":"Velorafay"}]) — the captions still show the written word.
+YouTube thumbnail: best from a 16:9 picture (`generate_image` 16:9 of the main subject, no text in it), then
+`make_thumbnail` with 2–5 strong words; a vertical video frame is placed whole beside the text.
+
 Extras: captions on a voice-over video = `make_video` `captions: true` (only if the user said yes to on-screen text
 or asked for captions); scene `sfx` sound effects on a few cuts/reveals (basic names, or `sound_effects` for 300 more:
 ui clicks, digital, jingles for the end card, foley); `make_thumbnail` for YouTube thumbnails;

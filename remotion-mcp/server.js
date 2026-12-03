@@ -395,6 +395,8 @@ const tools = {
       captions: z.boolean().default(false)
         .describe('word-by-word captions of the voice-over (spoken word highlighted), only with voice_url and only if the user wants captions; then put scene text at the top'),
       captions_language: z.string().regex(/^[a-z]{2}$/).optional().describe('language of the voice-over, e.g. az, en, tr (better captions)'),
+      captions_text: z.string().max(20000).optional()
+        .describe('the exact voice-over text, only for a voice NOT made with generate_speech (that one is known already); captions then show these words'),
       wait_seconds: z.number().int().min(0).max(WAIT_MAX).default(WAIT_MAX),
     }),
     run: async (a, uid, signal) => {
@@ -431,6 +433,12 @@ const tools = {
           try {
             const info = await probe(voice);
             words = (await media.transcribe(uid, voice, { seconds: info.seconds, language: a.captions_language, work: path.join(DATA_DIR, 'tmp'), signal: job.abort.signal })).words;
+            // the words as written (script of generate_speech, or captions_text): names and spelling stay right
+            let script = a.captions_text;
+            try {
+              script ??= JSON.parse(fs.readFileSync(`${voice}.json`, 'utf8')).text;
+            } catch {}
+            if (script) words = clips.alignWords(script, words);
           } catch (err) {
             if (err instanceof CreditError) throw new EditError(err.message);
             note = `made without captions: ${err.message}`;
@@ -708,6 +716,8 @@ const tools = {
       text: z.string().min(1).max(12000).describe('long text (a long voice-over) is read in pieces and joined into one file'),
       voice: z.string().max(80).optional().describe('Leave out for the default voice. Only a voice name the model lists; an unknown name is replaced by the default'),
       model: z.enum(media.TTS_MODELS.length ? media.TTS_MODELS : ['none']).optional(),
+      say: z.array(z.object({ word: z.string().min(1).max(60), as: z.string().min(1).max(80) })).max(20).optional()
+        .describe('how to pronounce names the voice may read wrong, e.g. [{"word":"Velorafy","as":"Velorafay"}]; captions keep the written word'),
     }),
     run: async (a, uid) => {
       const r = await media.generateSpeech(uid, mediaDir(uid), a);

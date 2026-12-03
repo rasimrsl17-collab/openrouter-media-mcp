@@ -352,7 +352,15 @@ export async function makeThumbnail({ file, at = 1, text, position = 'left', col
   fs.mkdirSync(work, { recursive: true });
   try {
     const args = isVideo(file) ? ['-ss', String(at), '-i', file] : ['-i', file];
-    const v = [`scale=${W}:${H}:force_original_aspect_ratio=increase`, `crop=${W}:${H}`, 'setsar=1'];
+    const src = await probe(file).catch(() => ({}));
+    let base;
+    if (src.width && src.height && src.width / src.height < 1.2) {
+      // a vertical/square picture would be cut to a blurry strip: whole picture on the side, blurred copy behind
+      const fx = { left: 'main_w-overlay_w-40', right: '40', center: '(main_w-overlay_w)/2', bottom: '(main_w-overlay_w)/2' }[position];
+      base = `[0:v]split=2[a][b];[a]scale=${W / 8}:${H / 8}:force_original_aspect_ratio=increase,crop=${W / 8}:${H / 8},boxblur=4:2,eq=brightness=-0.12,scale=${W}:${H}[bg];` +
+        `[b]scale=-2:${H}[fg];[bg][fg]overlay=x=${fx}:y=0,setsar=1`;
+    } else base = `[0:v]scale=${W}:${H}:force_original_aspect_ratio=increase,crop=${W}:${H},setsar=1`;
+    const v = [];
     if (text) {
       const size = text.length <= 18 ? 118 : text.length <= 34 ? 96 : 78;
       const lines = wrap(text, position === 'center' ? 16 : 12);
@@ -366,7 +374,7 @@ export async function makeThumbnail({ file, at = 1, text, position = 'left', col
       v.push(shade, `drawtext=fontfile='${FONT}':textfile='${tf}':expansion=none:fontsize=${size}:fontcolor=${color.replace('#', '0x')}:borderw=${Math.round(size / 12)}:bordercolor=black:line_spacing=${Math.round(size * 0.12)}:x=${x}:y=${y}`);
     }
     for (const q of [2, 4, 7]) {
-      await ff([...args, '-frames:v', '1', '-vf', v.join(','), '-q:v', String(q), out], { signal });
+      await ff([...args, '-frames:v', '1', '-filter_complex', [base, ...v].join(',') + '[o]', '-map', '[o]', '-q:v', String(q), out], { signal });
       if (fs.statSync(out).size < 2_000_000) break;
     }
     return { file: out, width: W, height: H };

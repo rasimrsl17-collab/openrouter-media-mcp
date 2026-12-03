@@ -123,6 +123,8 @@ umask 077
   echo "POSTFORME_ASKED=1"
   echo "PIXABAY_API_KEY=$PIX_KEY"
   echo "TOPUP_URL=$(pick TOPUP_URL '' https://velorafy.com/billing/pricing)"
+  # how names are read aloud, e.g. TTS_PRONOUNCE="Velorafy=Velorafay" (captions keep the written word)
+  echo "TTS_PRONOUNCE=${TTS_PRONOUNCE:-$(cur_val TTS_PRONOUNCE)}"
   echo "PIXABAY_ASKED=1"
   echo "STOCK_SEARCHES_PER_DAY=$(pick STOCK_SEARCHES_PER_DAY '' 60)"
   echo "SMOKE_USER_ID=$SMOKE_ID"
