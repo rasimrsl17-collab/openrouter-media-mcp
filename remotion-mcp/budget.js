@@ -18,7 +18,12 @@ export const MARKUP = Number(env('COST_MARKUP', '1')) || 1;
 const DIRECT_PER_USER_DAY = Number(env('DIRECT_USD_PER_USER_DAY', '10')); // one user
 export const enabled = Boolean(URL_ && ADMIN_KEY) && env('BUDGET_DISABLED', '') !== 'true';
 
-export class CreditError extends Error {}
+const TOPUP = env('TOPUP_URL', '');
+export class CreditError extends Error {
+  constructor(msg, { topup = true } = {}) {
+    super(TOPUP && topup ? `${msg} Add credit: ${TOPUP}` : msg);
+  }
+}
 
 let LEDGER = '';
 let led = { pending: {}, days: {}, userDays: {}, last: {}, ownBudgets: [] };
@@ -72,10 +77,10 @@ export async function available(uid) {
   try {
     c = await customer(uid);
   } catch (err) {
-    throw new CreditError(`Could not check your credit right now (${err.message}). Try again in a minute.`);
+    throw new CreditError(`Could not check your credit right now (${err.message}). Try again in a minute.`, { topup: false });
   }
   if (!c.found) throw new CreditError('No credit on this account yet. Buy a credit pack to use media tools.');
-  if (c.blocked) throw new CreditError('This account is blocked.');
+  if (c.blocked) throw new CreditError('This account is blocked.', { topup: false });
   if (c.freePlan) throw new CreditError('Media tools need a paid credit pack (the free plan covers chat only).');
   if (c.maxBudget === null) throw new CreditError('This account has no credit limit set. Buy a credit pack to use media tools.');
   return r6(c.maxBudget - c.spend - (led.pending[uid] || 0) - (holds.get(uid) || 0));
