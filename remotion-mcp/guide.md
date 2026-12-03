@@ -17,6 +17,18 @@ Tools: AI media (paid from the user's credit) + `make_video` (FFmpeg editing, fr
 4. `make_video` with the scenes in order, `music_url`, `voice_url`. Then `job_status` until done.
 5. Answer with the video link. Do not stop before the link.
 
+## Long video -> clips (like Opus Clip)
+1. `load_video` with the user's own video link (Google Drive "Anyone with the link", Dropbox, direct .mp4, or a link made in this chat; up to 90 min). YouTube/TikTok/Instagram page links do not work: ask for the file.
+2. `job_status` until done: the result has `video_id` and the transcript with times (`get_video_transcript` for the rest of a long one).
+3. Pick the best moments yourself: a strong first sentence (hook), one complete idea, a clear ending, usually 20-60 s; start and end on sentence times. As many clips as the user asked (default 3-5), best first.
+4. `cut_clips` (up to 5 per call): 9:16, word-by-word captions, a short hook `title` per clip in the video's language, `framing` center (one speaker) or fit (slides, screen, two people). Answer with the clip links and one line per clip on why it works.
+
+## Extras
+- Captions on a normal video: `make_video` with `voice_url` and `captions: true` (only if the user wants captions; put scene text at the top then).
+- Sound effects: scene `sfx` (whoosh, pop, click, ding, hit, thud, boing, riser, shutter) — a few on cuts and reveals, not on every scene.
+- YouTube thumbnail: `make_thumbnail` from a picture or a video frame, 2-5 strong words.
+- Scheduled posts: `social_scheduled` lists them; `social_cancel_post` only when the user asks to cancel one.
+
 ## make_video rules
 - `format`: 9:16 (TikTok/Reels/Shorts), 16:9 (YouTube), 1:1, 4:5.
 - Each scene: `url` (a link a tool returned in this chat) or `color` (#rrggbb); `seconds` (pictures/colours default 4; videos their full length, or set `start` + `seconds` to cut a part); `text` short (max ~2 lines; any language; it is wrapped automatically); `text_position` top/center/bottom.

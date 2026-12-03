@@ -99,7 +99,7 @@ const KINDS = [
 
 /** Saves a picture/video/audio from the web into dir; the type is read from the file itself. */
 export async function importMedia(url, dir) {
-  const tmp = await fetchTo(url, 50 << 20);
+  const tmp = await fetchTo(url, Number(process.env.IMPORT_MAX_MB || 300) << 20);
   try {
     const fd = fs.openSync(tmp, 'r');
     const head = Buffer.alloc(16);

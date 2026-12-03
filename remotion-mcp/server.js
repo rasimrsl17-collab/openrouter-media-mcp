@@ -17,9 +17,10 @@ import { CreditError, available, initBudget, pendingFor } from './budget.js';
 import * as media from './media.js';
 import { safeDownload } from './egress.js';
 import * as social from './social.js';
-import { EditError, FORMATS, extendAudio, makeVideo, probe } from './editor.js';
+import { EditError, FORMATS, SFX, cutClip, extendAudio, makeThumbnail, makeVideo, probe } from './editor.js';
 import { WebError, importMedia, readWebsite } from './web.js';
 import * as stock from './stock.js';
+import * as clips from './clips.js';
 
 const HERE = path.dirname(new URL(import.meta.url).pathname);
 const env = (k, d) => (process.env[k] ?? '').trim() || d;
@@ -35,6 +36,12 @@ const MIN_FREE_MB = Number(env('MIN_FREE_MB', '600'));
 const WAIT_MAX = 240;
 const GUIDE = fs.readFileSync(path.join(HERE, 'guide.md'), 'utf8');
 const RETENTION_DAYS = Number(env('RETENTION_DAYS', '14'));
+// long video -> clips
+const SOURCE_MAX_MINUTES = Number(env('SOURCE_MAX_MINUTES', '90'));
+const SOURCE_MAX_MB = Number(env('SOURCE_MAX_MB', '2000'));
+const SOURCE_TTL_HOURS = Number(env('SOURCE_TTL_HOURS', '72'));
+const SOURCE_PARALLEL = Number(env('SOURCE_PARALLEL', '2'));
+const CLIPS_PER_CALL = 5;
 const MEDIA_ALLOW_HOSTS = env('MEDIA_INFO_ALLOW_HOSTS', '').split(',').filter(Boolean); // tests only, e.g. 127.0.0.1:8766
 
 if (!SECRET) {
@@ -91,8 +98,18 @@ const LIMITS = {
   edit: Number(env('EDITS_PER_DAY', '30')),
   post: Number(env('POSTS_PER_DAY', '10')), // social posts per user (free for the user, paid by the site)
   web: Number(env('WEB_READS_PER_DAY', '100')), // pages read + files imported per user
-  stock: Number(env('STOCK_SEARCHES_PER_DAY', '60')), // free stock searches per user (Pixabay allows 100 a minute per key)
+  stock: Number(env('STOCK_SEARCHES_PER_DAY', '60')),
+  source: Number(env('SOURCE_MINUTES_PER_DAY', '180')), // minutes of long video loaded (transcribed) per user per day // free stock searches per user (Pixabay allows 100 a minute per key)
 };
+/** How much of a daily limit is left. */
+function leftToday(uid, kind) {
+  let c = {};
+  try {
+    c = JSON.parse(fs.readFileSync(COUNTS, 'utf8'));
+  } catch {}
+  const n = c.day === new Date().toISOString().slice(0, 10) ? c.users?.[`${uid}\u0000${kind}`] || 0 : 0;
+  return LIMITS[kind] - n;
+}
 /** Daily counters per user. delta 0: is there room today? 1: count one, -1: give one back. */
 function take(uid, kind, delta) {
   const day = new Date().toISOString().slice(0, 10);
@@ -221,6 +238,11 @@ function view(job) {
   } else {
     v.result = job.result;
     if (job.spec.mode === 'edit') v.next = job.result?.ok ? 'Done. Now answer the user with result.url.' : 'Fix the problem named in the error and call make_video again.';
+    if (job.spec.mode === 'load_video' && job.result?.ok)
+      v.next = job.result.truncated
+        ? `Read the transcript; the rest: get_video_transcript with from_seconds ${job.result.next_from}. Then pick the best moments and call cut_clips.`
+        : 'Read the transcript, pick the best moments (see cut_clips) and call cut_clips with this video_id.';
+    if (job.spec.mode === 'clips') v.next = job.result?.ok ? 'Done. Answer the user with the clip links (result.clips).' : 'Fix the problem named in the error and call cut_clips again.';
   }
   return v;
 }
@@ -232,6 +254,33 @@ async function waitFor(job, seconds, signal) {
   }
   return view(job);
 }
+
+const sourcesDir = (uid) => path.join(userDir(uid), 'sources');
+// loaded long videos are big: kept SOURCE_TTL_HOURS; a load that a restart interrupted is marked failed
+function cleanupSources(atStart = false) {
+  const root = path.join(DATA_DIR, 'users');
+  if (!fs.existsSync(root)) return;
+  const cutoff = Date.now() - SOURCE_TTL_HOURS * 3600_000;
+  for (const u of fs.readdirSync(root)) {
+    const d = path.join(root, u, 'sources');
+    if (!fs.existsSync(d)) continue;
+    for (const name of fs.readdirSync(d)) {
+      const p = path.join(d, name);
+      try {
+        if (fs.statSync(p).mtimeMs < cutoff && ![...jobs.values()].some((j) => (j.files || []).includes(p) && (j.state === 'queued' || j.state === 'running'))) fs.rmSync(p, { force: true });
+        else if (atStart && name.endsWith('.json')) {
+          const m = JSON.parse(fs.readFileSync(p, 'utf8'));
+          if (m.status !== 'ready' && m.status !== 'failed') {
+            fs.rmSync(p.replace(/\.json$/, '.mp4'), { force: true });
+            fs.writeFileSync(p, JSON.stringify({ ...m, status: 'failed', error: 'The server restarted while loading. Load the video again.' }));
+          }
+        }
+      } catch {}
+    }
+  }
+}
+setTimeout(() => cleanupSources(true), 1000).unref();
+setInterval(cleanupSources, 3600_000).unref();
 
 // delete files not touched for RETENTION_DAYS (keeps the disk from filling up)
 function cleanup() {
@@ -284,6 +333,7 @@ const scene = z.object({
   text_position: z.enum(['top', 'center', 'bottom']).default('bottom'),
   zoom: z.boolean().default(true).describe('pictures: slow camera move'),
   keep_audio: z.boolean().default(true).describe('videos: keep the clip\'s own sound'),
+  sfx: z.enum(SFX).optional().describe('sound effect at the start of the scene (riser: builds up to the end of it); use few, on cuts and reveals'),
 });
 
 const tools = {
@@ -306,6 +356,9 @@ const tools = {
       music_volume: z.number().min(0).max(2).optional().describe('default 0.25 with a voice-over, else 0.8'),
       voice_url: z.string().url().optional(),
       voice_start: z.number().min(0).max(600).default(0).describe('seconds from the start when the voice-over begins'),
+      captions: z.boolean().default(false)
+        .describe('word-by-word captions of the voice-over (spoken word highlighted), only with voice_url and only if the user wants captions; then put scene text at the top'),
+      captions_language: z.string().regex(/^[a-z]{2}$/).optional().describe('language of the voice-over, e.g. az, en, tr (better captions)'),
       wait_seconds: z.number().int().min(0).max(WAIT_MAX).default(WAIT_MAX),
     }),
     run: async (a, uid, signal) => {
@@ -331,15 +384,182 @@ const tools = {
       const voice = a.voice_url ? mine(uid, a.voice_url, 'voice_url') : null;
       const out = path.join(mediaDir(uid), `edit-${Date.now()}-${crypto.randomBytes(3).toString('hex')}.mp4`);
       take(uid, 'edit', 1);
-      const job = startEdit(uid, 'edit', (job) =>
-        makeVideo({
-          scenes, format: a.format, fade: a.fade, music, musicVolume: a.music_volume, voice, voiceStart: a.voice_start, out,
-          work: path.join(DATA_DIR, 'tmp', `edit-${job.id}`) /* same disk as the output */, signal: job.abort.signal, onProgress: (p) => (job.progress = p),
-        }).then((r) => ({ ok: true, url: fileUrl(uid, r.file), seconds: r.seconds, size: `${r.width}x${r.height}` })),
-      );
+      if (a.captions && !voice) throw new UserError('captions need voice_url (the captions are the voice-over words).');
+      const job = startEdit(uid, 'edit', async (job) => {
+        const work = path.join(DATA_DIR, 'tmp', `edit-${job.id}`); // same disk as the output
+        let words;
+        let note;
+        if (a.captions) {
+          job.stage = 'captions';
+          try {
+            const info = await probe(voice);
+            words = (await media.transcribe(uid, voice, { seconds: info.seconds, language: a.captions_language, work: path.join(DATA_DIR, 'tmp'), signal: job.abort.signal })).words;
+          } catch (err) {
+            if (err instanceof CreditError) throw new EditError(err.message);
+            note = `made without captions: ${err.message}`;
+          }
+          job.stage = 'editing';
+        }
+        const r = await makeVideo({
+          scenes, format: a.format, fade: a.fade, music, musicVolume: a.music_volume, voice, voiceStart: a.voice_start, words, out,
+          work, signal: job.abort.signal, onProgress: (p) => (job.progress = p),
+        });
+        return { ok: true, url: fileUrl(uid, r.file), seconds: r.seconds, size: `${r.width}x${r.height}`, ...(note ? { note } : {}) };
+      });
       job.files = [...scenes.map((s) => s.file).filter(Boolean), music, voice].filter(Boolean);
       job.onFail = () => take(uid, 'edit', -1);
       return waitFor(job, a.wait_seconds, signal);
+    },
+  },
+
+  load_video: {
+    description:
+      "Long video -> clips, step 1: load the user's OWN long video (up to " + SOURCE_MAX_MINUTES + ' min) from a link: Google Drive ' +
+      '("Anyone with the link"), Dropbox, a direct .mp4 link, or a video link made in this chat. Not YouTube/TikTok/Instagram ' +
+      'page links. The speech is turned into a transcript with times (small cost). Returns job_id; job_status gives video_id + transcript.',
+    schema: z.object({
+      url: z.string().url(),
+      language: z.string().regex(/^[a-z]{2}$/).optional().describe('spoken language if known, e.g. az, en, tr, ru'),
+      wait_seconds: z.number().int().min(0).max(WAIT_MAX).default(WAIT_MAX),
+    }),
+    run: async (a, uid, signal) => {
+      if (leftToday(uid, 'source') <= 0) throw new UserError(`Daily limit of loaded video minutes reached (${LIMITS.source} min).`);
+      const busy = [...jobs.values()].filter((j) => j.spec.mode === 'load_video' && j.state === 'running').length;
+      if (busy >= SOURCE_PARALLEL) throw new UserError('Other long videos are loading right now. Try again in a few minutes.');
+      const dir = sourcesDir(uid);
+      fs.mkdirSync(dir, { recursive: true });
+      try {
+        if (fs.statfsSync(dir).bavail * fs.statfsSync(dir).bsize < (SOURCE_MAX_MB + 1500) * 1048576) throw new UserError('The server is short of disk space right now. Try again later.');
+      } catch (err) {
+        if (err instanceof UserError) throw err;
+      }
+      const own = localFile(uid, a.url);
+      if (!own) clips.directUrl(a.url); // refuses video-site pages at once
+      const id = clips.newId();
+      const file = clips.videoPath(dir, id);
+      const meta = { id, status: 'loading', created: new Date().toISOString() };
+      clips.writeMeta(dir, id, meta);
+      const job = startMediaJob(uid, 'load_video', async (job) => {
+        job.files = [file, clips.metaPath(dir, id)];
+        try {
+          job.stage = 'downloading';
+          if (own) fs.copyFileSync(own, file);
+          else await clips.downloadVideo(a.url, file, SOURCE_MAX_MB);
+          const info = await probe(file).catch(() => ({}));
+          if (!info.seconds || !info.width) throw new clips.SourceError('That file is not a video.');
+          if (!info.has_audio) throw new clips.SourceError('The video has no sound, so there is nothing to transcribe.');
+          const minutes = Math.ceil(info.seconds / 60);
+          if (minutes > SOURCE_MAX_MINUTES) throw new clips.SourceError(`The video is ${minutes} min long; the longest is ${SOURCE_MAX_MINUTES} min.`);
+          const left = leftToday(uid, 'source');
+          if (minutes > left) throw new clips.SourceError(`The video is ${minutes} min; today ${Math.max(0, left)} min of loading is left.`);
+          take(uid, 'source', minutes);
+          job.stage = 'transcribing';
+          let t;
+          try {
+            t = await media.transcribe(uid, file, { seconds: info.seconds, language: a.language, work: path.join(DATA_DIR, 'tmp') });
+          } catch (err) {
+            take(uid, 'source', -minutes);
+            throw err;
+          }
+          if (!t.words.length) throw new clips.SourceError('No speech was found in this video.');
+          const done = { ...meta, status: 'ready', seconds: info.seconds, width: info.width, height: info.height, language: t.language, words: t.words, segments: t.segments };
+          clips.writeMeta(dir, id, done);
+          const tx = clips.transcriptText(done, { maxChars: 40_000 });
+          return { ok: true, video_id: id, seconds: info.seconds, size: `${info.width}x${info.height}`, language: t.language, transcript: tx.text, truncated: tx.truncated, ...(tx.truncated ? { next_from: tx.next_from } : {}) };
+        } catch (err) {
+          fs.rmSync(file, { force: true });
+          clips.writeMeta(dir, id, { ...meta, status: 'failed', error: err.message });
+          return { ok: false, error: err.message };
+        }
+      }, (r) => r);
+      return waitFor(job, a.wait_seconds, signal);
+    },
+  },
+
+  get_video_transcript: {
+    description: 'Transcript of a video loaded with load_video, with times; from_seconds/to_seconds read one part of a long video.',
+    schema: z.object({ video_id: z.string(), from_seconds: z.number().min(0).default(0), to_seconds: z.number().min(0).optional() }),
+    run: async (a, uid) => {
+      const m = clips.readMeta(sourcesDir(uid), a.video_id.trim());
+      if (!m) throw new UserError('No such video_id (or it expired; load the video again).');
+      if (m.status !== 'ready') throw new UserError(m.status === 'failed' ? m.error : 'The video is still loading: wait with job_status.');
+      const tx = clips.transcriptText(m, { from: a.from_seconds, to: a.to_seconds ?? Infinity, maxChars: 40_000 });
+      return { video_id: m.id, seconds: m.seconds, language: m.language, transcript: tx.text, truncated: tx.truncated, ...(tx.truncated ? { next_from: tx.next_from } : {}) };
+    },
+  },
+
+  cut_clips: {
+    description:
+      'Long video -> clips, step 2: cut up to ' + CLIPS_PER_CALL + ' short clips from a video loaded with load_video. Pick moments ' +
+      'that work alone: a strong first sentence (hook), one complete idea, a clear end; usually 20-60 s; start/end on sentence ' +
+      'times from the transcript. Vertical 9:16 by default, word-by-word captions, optional hook title at the top and music. ' +
+      'Free (no AI cost). Returns job_id; job_status gives the clip links.',
+    schema: z.object({
+      video_id: z.string(),
+      clips: z.array(z.object({
+        start: z.number().min(0).describe('seconds from the beginning of the long video'),
+        end: z.number().min(1),
+        title: z.string().max(80).optional().describe('short hook shown at the top (in the video language); leave out for none'),
+      })).min(1).max(CLIPS_PER_CALL),
+      format: z.enum(Object.keys(FORMATS)).default('9:16'),
+      framing: z.enum(['center', 'fit']).default('center')
+        .describe('center = crop the middle (a person speaking in the middle); fit = the whole picture over a blurred copy (slides, screen recordings, two people)'),
+      captions: z.boolean().default(true),
+      music_url: z.string().url().optional().describe('background music made in this chat (kept quiet under the speech)'),
+      wait_seconds: z.number().int().min(0).max(WAIT_MAX).default(WAIT_MAX),
+    }),
+    run: async (a, uid, signal) => {
+      const dir = sourcesDir(uid);
+      const m = clips.readMeta(dir, a.video_id.trim());
+      if (!m) throw new UserError('No such video_id (or it expired; load the video again).');
+      if (m.status !== 'ready') throw new UserError(m.status === 'failed' ? m.error : 'The video is still loading: wait with job_status.');
+      const parts = a.clips.map((c, i) => {
+        if (!(c.end > c.start)) throw new UserError(`clip ${i + 1}: end must be after start.`);
+        if (c.start >= m.seconds) throw new UserError(`clip ${i + 1}: the video is only ${Math.round(m.seconds)} s long.`);
+        const s = clips.snapToWords(m.words, c.start, Math.min(c.end, m.seconds));
+        s.end = Math.min(s.end, m.seconds);
+        if (s.end - s.start < 3 || s.end - s.start > 180) throw new UserError(`clip ${i + 1}: a clip must be 3-180 s long.`);
+        return { ...s, title: c.title };
+      });
+      if (leftToday(uid, 'edit') < parts.length) throw new UserError(`Daily limit of edited videos reached (${LIMITS.edit}).`);
+      const music = a.music_url ? mine(uid, a.music_url, 'music_url') : null;
+      take(uid, 'edit', parts.length);
+      const source = clips.videoPath(dir, m.id);
+      const job = startEdit(uid, 'clips', async (job) => {
+        const out = [];
+        for (const [i, c] of parts.entries()) {
+          const file = path.join(mediaDir(uid), `clip-${Date.now()}-${crypto.randomBytes(3).toString('hex')}.mp4`);
+          const r = await cutClip({
+            source, start: c.start, end: c.end, format: a.format, framing: a.framing, words: a.captions ? m.words : [], title: c.title, music,
+            out: file, work: path.join(DATA_DIR, 'tmp', `clip-${job.id}-${i}`), signal: job.abort.signal,
+          });
+          out.push({ url: fileUrl(uid, r.file), start: c.start, end: c.end, seconds: r.seconds, ...(c.title ? { title: c.title } : {}) });
+          job.progress = Math.round(((i + 1) / parts.length) * 100);
+        }
+        return { ok: true, clips: out, size: `${FORMATS[a.format].w}x${FORMATS[a.format].h}` };
+      });
+      job.files = [source, music].filter(Boolean);
+      job.onFail = () => take(uid, 'edit', -parts.length);
+      return waitFor(job, a.wait_seconds, signal);
+    },
+  },
+
+  make_thumbnail: {
+    description:
+      'YouTube thumbnail (1280x720 JPEG) from a picture or a video made in this chat, with big outlined text (2-5 strong words). Free.',
+    schema: z.object({
+      url: z.string().url().describe('picture or video link from this chat (for a video, `at` picks the frame)'),
+      at: z.number().min(0).default(1).describe('video only: second of the frame'),
+      text: z.string().max(60).optional().describe('2-5 words in the video language, written as they should look (CAPITALS if wanted, with the right letters, e.g. Azerbaijani İ); leave out for no text'),
+      position: z.enum(['left', 'right', 'center', 'bottom']).default('left').describe('where the text goes (keep the face/subject on the other side)'),
+      color: z.string().regex(/^#[0-9a-fA-F]{6}$/).default('#FFE600'),
+    }),
+    run: async (a, uid, signal) => {
+      const file = mine(uid, a.url, 'url');
+      if (!/\.(png|jpe?g|webp|mp4|mov|webm)$/i.test(file)) throw new UserError('url must be a picture or a video.');
+      const out = path.join(mediaDir(uid), `thumb-${Date.now()}-${crypto.randomBytes(3).toString('hex')}.jpg`);
+      const r = await makeThumbnail({ file, at: a.at, text: a.text, position: a.position, color: a.color, out, work: path.join(DATA_DIR, 'tmp', `thumb-${crypto.randomBytes(4).toString('hex')}`), signal });
+      return { ok: true, url: fileUrl(uid, r.file), size: '1280x720' };
     },
   },
 
@@ -360,7 +580,7 @@ const tools = {
   },
 
   job_status: {
-    description: 'State of a make_video / extend_audio / generate_video job; waits up to wait_seconds for it to finish.',
+    description: 'State of a make_video / extend_audio / generate_video / load_video / cut_clips job; waits up to wait_seconds for it to finish.',
     schema: z.object({ job_id: z.string(), wait_seconds: z.number().int().min(0).max(WAIT_MAX).default(WAIT_MAX) }),
     run: async (a, uid, signal) => {
       const job = jobs.get(a.job_id.trim());
@@ -515,6 +735,16 @@ const tools = {
           schema: z.object({ post_id: z.string() }),
           run: async (a, uid) => social.postStatus(userHash(uid), a.post_id),
         },
+        social_scheduled: {
+          description: "The user's posts that are scheduled for later (time, caption, accounts).",
+          schema: z.object({}),
+          run: async (a, uid) => ({ posts: await social.listScheduled(userHash(uid)) }),
+        },
+        social_cancel_post: {
+          description: 'Cancel one of the user\'s SCHEDULED posts. Only when the user asked to cancel that post (name it and its time first).',
+          schema: z.object({ post_id: z.string() }),
+          run: async (a, uid) => social.cancelPost(userHash(uid), a.post_id.trim()),
+        },
       }
     : {}),
 
@@ -566,13 +796,13 @@ const tools = {
 
   import_media: {
     description:
-      'Save a picture (png/jpg/webp), video (mp4) or audio (mp3/wav) from a web link into this chat, e.g. a product photo ' +
+      'Save a picture (png/jpg/webp), video (mp4) or audio (mp3/wav) from a web link (also Google Drive "anyone with the link" and Dropbox share links) into this chat, e.g. a product photo ' +
       'from the user\'s site found with read_website. Returns a link usable as a make_video scene or reference picture. Free.',
     schema: z.object({ url: z.string().url() }),
     run: async (a, uid) => {
       if (!take(uid, 'web', 0)) throw new UserError(`Daily limit of web reads reached (${LIMITS.web}).`);
       take(uid, 'web', 1);
-      const f = await importMedia(a.url, mediaDir(uid));
+      const f = await importMedia(clips.directUrl(a.url), mediaDir(uid)); // Google Drive / Dropbox share links work too
       return { ok: true, url: fileUrl(uid, f), ...(await probe(f).catch(() => ({}))) };
     },
   },
@@ -643,7 +873,7 @@ function buildServer(uid) {
       const content = [{ type: 'text', text: typeof r === 'string' ? r : JSON.stringify(r, null, 1) }];
       return { content, isError: r?.result?.ok === false || r?.ok === false };
     } catch (err) {
-      if (err instanceof UserError || err instanceof CreditError || err instanceof media.MediaError || err instanceof social.SocialError || err instanceof EditError || err instanceof WebError || err instanceof stock.StockError) return fail(err.message);
+      if (err instanceof UserError || err instanceof CreditError || err instanceof media.MediaError || err instanceof social.SocialError || err instanceof EditError || err instanceof WebError || err instanceof stock.StockError || err instanceof clips.SourceError) return fail(err.message);
       console.error('[tool]', req.params.name, err);
       return fail(`${req.params.name} failed: ${err.message}`);
     }

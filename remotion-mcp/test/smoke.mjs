@@ -131,6 +131,27 @@ await step('find_stock (free Pixabay clip)', async () => {
   await check(r.results[0].url, { video: true });
   return `${r.results[0].width}x${r.results[0].height}, ${r.results[0].seconds} s`;
 });
+let spoken;
+await step('make_video with captions (real speech-to-text of the voice-over)', async () => {
+  if (!voice) throw new Error('no voice from the earlier step');
+  const r = await until(await call('make_video', { scenes: [{ color: '#203040', seconds: 4, sfx: 'whoosh' }], voice_url: voice, captions: true, captions_language: 'az', wait_seconds: 180 }));
+  if (r.note) throw new Error(r.note);
+  await check(r.url, { video: true, audio: true });
+  spoken = r.url;
+});
+await step('load_video + cut_clips (long video -> clips)', async () => {
+  if (!spoken) throw new Error('no video from the earlier step');
+  const l = await until(await call('load_video', { url: spoken, language: 'az', wait_seconds: 180 }));
+  assert.ok(l.transcript && /\d/.test(l.transcript), 'empty transcript');
+  const c2 = await until(await call('cut_clips', { video_id: l.video_id, clips: [{ start: 0, end: Math.min(4, l.seconds), title: 'Test' }], wait_seconds: 180 }));
+  await check(c2.clips[0].url, { video: true, audio: true });
+  return l.transcript.split('\n')[0].slice(0, 80);
+});
+await step('make_thumbnail', async () => {
+  if (!spoken) throw new Error('no video from the earlier step');
+  const th = await call('make_thumbnail', { url: spoken, at: 1, text: 'TEST' });
+  await check(th.url, { video: true });
+});
 await step('credit taken from the balance', async () => {
   await new Promise((r) => setTimeout(r, 15_000)); // speech real cost and balance updates arrive a little later
   const s = await call('credit_status', {});

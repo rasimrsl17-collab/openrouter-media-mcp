@@ -124,3 +124,21 @@ export async function postStatus(owner, postId) {
     results: (r.data || []).map((x) => ({ account: x.social_account_id, success: x.success, url: x.platform_data?.url || null, error: x.error || null })),
   };
 }
+
+/** The user's posts waiting for their time (newest first). */
+export async function listScheduled(owner) {
+  const j = await api('GET', '/v1/social-posts', { query: { external_id: owner, status: 'scheduled', limit: 50 } });
+  return (j.data || [])
+    .filter((p) => p.external_id === owner && p.status === 'scheduled')
+    .map((p) => ({ post_id: p.id, scheduled_at: p.scheduled_at ?? null, caption: String(p.caption || '').slice(0, 120), accounts: (p.social_accounts || []).map((a) => (typeof a === 'string' ? a : `${a.platform} @${a.username}`)) }));
+}
+
+/** Cancels one of the user's scheduled posts (a published post has to be deleted on the platform itself). */
+export async function cancelPost(owner, postId) {
+  if (!/^[A-Za-z0-9_-]{3,80}$/.test(postId)) throw new SocialError('Bad post_id');
+  const p = await api('GET', `/v1/social-posts/${encodeURIComponent(postId)}`);
+  if (p.external_id !== owner) throw new SocialError('Unknown post_id');
+  if (p.status !== 'scheduled') throw new SocialError(`This post is ${p.status}; only scheduled posts can be cancelled. A published post is deleted on the platform itself.`);
+  await api('DELETE', `/v1/social-posts/${encodeURIComponent(postId)}`);
+  return { cancelled: true, post_id: postId, was_scheduled_at: p.scheduled_at ?? null };
+}

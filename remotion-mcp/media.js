@@ -311,6 +311,98 @@ export async function generateSpeech(uid, dir, { text, voice, model }) {
   }
 }
 
+// ---------------------------------------------------------------- speech to text (word timestamps)
+
+export const STT_MODEL = env('STT_MODEL', 'openai/whisper-large-v3');
+const STT_CHUNK = 8 * 60; // upstream STT providers time out on long requests: 8-minute pieces, 3 at a time
+const STT_PARALLEL = 3;
+
+/** Some providers give segments but no word times: spread each segment's words over its time. */
+export function wordsFromSegments(segments) {
+  const out = [];
+  for (const s of segments || []) {
+    const tokens = String(s.text || '').trim().split(/\s+/).filter(Boolean);
+    const span = Math.max(0.01, s.end - s.start);
+    const chars = tokens.reduce((a, w) => a + w.length, 0) || 1;
+    let at = s.start;
+    for (const w of tokens) {
+      const d = (span * w.length) / chars;
+      out.push({ word: w, start: +at.toFixed(2), end: +(at + d).toFixed(2) });
+      at += d;
+    }
+  }
+  return out;
+}
+
+async function sttOnce(bytes, language) {
+  const body = { model: STT_MODEL, input_audio: { data: bytes.toString('base64'), format: 'mp3' }, response_format: 'verbose_json', timestamp_granularities: ['word', 'segment'] };
+  if (language && /^[a-z]{2}$/i.test(language)) body.language = language.toLowerCase();
+  for (let tries = 0; ; tries++) {
+    const res = await or('/audio/transcriptions', { method: 'POST', body, ms: 280_000 });
+    if (res.ok) return res.json();
+    const msg = await errorText(res);
+    if (tries >= 1 || (res.status < 500 && res.status !== 408 && res.status !== 429)) throw new MediaError(`Speech-to-text failed: ${msg}`);
+    await new Promise((r) => setTimeout(r, 3000));
+  }
+}
+
+/**
+ * Words and sentences with times from the sound of an audio/video file. Paid (real cost from OpenRouter).
+ * seconds: length of the file (for the amount held). Returns { words, segments, language }.
+ */
+export async function transcribe(uid, file, { seconds, language, work, signal } = {}) {
+  const est = Math.max(0.001, (seconds || 60) * (PRICES.sttPerSecond[STT_MODEL] ?? 0.0001));
+  const release = await hold(uid, est * MARKUP, { direct: true });
+  const dir = path.join(work, `stt-${crypto.randomBytes(4).toString('hex')}`);
+  fs.mkdirSync(dir, { recursive: true });
+  try {
+    await promisify(execFile)(env('FFMPEG_BIN', 'ffmpeg'), ['-hide_banner', '-loglevel', 'error', '-nostdin', '-y', '-i', file, '-vn', '-ac', '1', '-ar', '16000',
+      '-c:a', 'libmp3lame', '-b:a', '32k', '-f', 'segment', '-segment_time', String(STT_CHUNK), '-reset_timestamps', '1', path.join(dir, 'p%04d.mp3')],
+      { timeout: 30 * 60_000, signal });
+    const parts = fs.readdirSync(dir).filter((f) => f.endsWith('.mp3')).sort().map((f) => path.join(dir, f));
+    if (!parts.length) throw new MediaError('The file has no sound to transcribe.');
+    const offsets = [];
+    let acc = 0;
+    for (const p of parts) {
+      offsets.push(acc);
+      const { stdout } = await promisify(execFile)(env('FFPROBE_BIN', 'ffprobe'), ['-v', 'error', '-show_entries', 'format=duration', '-of', 'csv=p=0', p]);
+      acc += Number(stdout) || STT_CHUNK;
+    }
+    const results = new Array(parts.length);
+    let next = 0;
+    const worker = async () => {
+      while (next < parts.length) {
+        const i = next++;
+        if (signal?.aborted) throw new MediaError('cancelled');
+        results[i] = await sttOnce(fs.readFileSync(parts[i]), language);
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(STT_PARALLEL, parts.length) }, worker));
+    const words = [];
+    const segments = [];
+    let cost = 0;
+    let reported = true;
+    let lang;
+    results.forEach((r, i) => {
+      const o = offsets[i];
+      lang ??= r.language;
+      if (typeof r.usage?.cost === 'number') cost += r.usage.cost;
+      else reported = false;
+      const segs = (r.segments || []).map((s) => ({ start: s.start, end: s.end, text: String(s.text || '').trim() })).filter((s) => s.text);
+      const ws = r.words?.length ? r.words : wordsFromSegments(segs);
+      for (const w of ws) words.push({ word: String(w.word).trim(), start: +(w.start + o).toFixed(2), end: +(w.end + o).toFixed(2) });
+      for (const s of segs) segments.push({ start: +(s.start + o).toFixed(2), end: +(s.end + o).toFixed(2), text: s.text });
+    });
+    const real = reported ? cost : est;
+    charge(uid, real * MARKUP, { direct: true });
+    logUsage({ uid, kind: 'stt', model: STT_MODEL, via: 'openrouter', seconds: Math.round(acc), cost: real, charged: real * MARKUP, reported });
+    return { words: words.filter((w) => w.word), segments, language: lang || language || null };
+  } finally {
+    release();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}
+
 // ---------------------------------------------------------------- video (direct, async)
 
 let caps = null;

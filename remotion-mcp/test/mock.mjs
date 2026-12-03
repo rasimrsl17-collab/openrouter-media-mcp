@@ -22,6 +22,21 @@ or.post('/images', (req, res) => {
   seen.push({ api: 'or', path: '/images', body: req.body });
   res.json({ data: [{ b64_json: IMG, media_type: 'image/png' }], usage: { cost: 0.03 } });
 });
+// speech-to-text like OpenRouter: base64 mp3 in, verbose_json out with word + segment times (one word per 0.5 s)
+or.post('/audio/transcriptions', (req, res) => {
+  const b = req.body;
+  seen.push({ api: 'or', path: '/audio/transcriptions', body: { model: b.model, format: b.input_audio?.format, language: b.language, granularities: b.timestamp_granularities } });
+  if (b.input_audio?.format !== 'mp3' || !b.input_audio?.data) return res.status(400).json({ error: { message: 'input_audio required' } });
+  const f = `${A}/stt-${Date.now()}-${Math.random()}.mp3`;
+  fs.writeFileSync(f, Buffer.from(b.input_audio.data, 'base64'));
+  const secs = Number(execFileSync('ffprobe', ['-v', 'error', '-show_entries', 'format=duration', '-of', 'csv=p=0', f]).toString());
+  fs.rmSync(f);
+  const words = [];
+  for (let s = 0.2, i = 0; s + 0.4 <= secs; s += 0.5, i++) words.push({ word: i % 4 === 3 ? `söz${i}.` : `söz${i}`, start: +s.toFixed(2), end: +(s + 0.4).toFixed(2) });
+  const segments = [];
+  for (let i = 0; i < words.length; i += 4) segments.push({ start: words[i].start, end: words[Math.min(i + 3, words.length - 1)].end, text: words.slice(i, i + 4).map((w) => w.word).join(' ') });
+  res.json({ text: words.map((w) => w.word).join(' '), language: b.language || 'az', duration: secs, words, segments, usage: { cost: +(secs * 0.000008).toFixed(8), seconds: secs } });
+});
 const videos = new Map();
 or.get('/videos/models', (_q, res) => res.json({ data: [{ id: 'google/veo-3.1-lite', supported_durations: [4, 6, 8], supported_resolutions: ['720p'], supported_frame_images: ['first_frame'] }] }));
 or.post('/videos', (req, res) => {

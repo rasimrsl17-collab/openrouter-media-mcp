@@ -24,6 +24,10 @@ export const FORMATS = {
 
 export class EditError extends Error {}
 
+// sound effects in ./sfx (CC0 / made with ffmpeg): played at the start of a scene (riser: ends with the scene)
+const SFX_DIR = process.env.SFX_DIR || path.join(path.dirname(new URL(import.meta.url).pathname), 'sfx');
+export const SFX = ['whoosh', 'pop', 'click', 'ding', 'hit', 'thud', 'boing', 'riser', 'shutter'];
+
 /** Duration (s), size and audio presence of a local media file. */
 export async function probe(file) {
   const { stdout } = await promisify(execFile)(FFPROBE, ['-v', 'error', '-show_entries', 'format=duration:stream=codec_type,width,height', '-of', 'json', file], {
@@ -72,6 +76,64 @@ function moveFile(from, to) {
 const isImage = (f) => /\.(png|jpe?g|webp)$/i.test(f);
 const isVideo = (f) => /\.(mp4|mov|webm)$/i.test(f);
 
+// ---------------------------------------------------------------- word-by-word captions (ASS subtitles, libass)
+
+const FONT_DIR = path.dirname(FONT);
+const assTime = (sec) => {
+  const cs = Math.max(0, Math.round(sec * 100));
+  const h = Math.floor(cs / 360000);
+  const m = Math.floor((cs % 360000) / 6000);
+  const s = Math.floor((cs % 6000) / 100);
+  return `${h}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}.${String(cs % 100).padStart(2, '0')}`;
+};
+const assText = (s) => String(s).replace(/[\\{}]/g, '').replace(/\r?\n/g, '\\N').trim();
+const YELLOW = '&H0000E5FF&'; // ASS colours are &HBBGGRR&
+const WHITE = '&H00FFFFFF&';
+
+/** Words -> short on-screen groups (at most 3 words / 1.2 s, a new group after punctuation). */
+export function chunkWords(words) {
+  const chunks = [];
+  let cur = [];
+  for (const w of words) {
+    const text = String(w.word ?? '').trim();
+    if (!text || !(w.end >= w.start)) continue;
+    cur.push({ text, start: w.start, end: Math.max(w.end, w.start + 0.05) });
+    if (cur.length >= 3 || cur[cur.length - 1].end - cur[0].start >= 1.2 || /[.!?,;:…]$/.test(text)) {
+      chunks.push(cur);
+      cur = [];
+    }
+  }
+  if (cur.length) chunks.push(cur);
+  return chunks;
+}
+
+/** ASS file: word groups with the spoken word in yellow; optional title box at the top for the whole time. */
+export function buildAss({ W, H, words = [], title, duration }) {
+  const k = Math.min(W, H) / 1080;
+  const fs1 = Math.round(84 * k);
+  const head = [
+    '[Script Info]', 'ScriptType: v4.00+', `PlayResX: ${W}`, `PlayResY: ${H}`, 'WrapStyle: 0', 'ScaledBorderAndShadow: yes', '',
+    '[V4+ Styles]',
+    'Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding',
+    `Style: Word,DejaVu Sans,${fs1},&H00FFFFFF,&H00FFFFFF,&H00000000,&H64000000,-1,0,0,0,100,100,0,0,1,${Math.round(7 * k)},${Math.round(3 * k)},2,${Math.round(70 * k)},${Math.round(70 * k)},${Math.round(H * 0.27)},1`,
+    `Style: Title,DejaVu Sans,${Math.round(66 * k)},&H00FFFFFF,&H00FFFFFF,&H00000000,&HA0000000,-1,0,0,0,100,100,0,0,3,${Math.round(16 * k)},0,8,${Math.round(70 * k)},${Math.round(70 * k)},${Math.round(H * 0.08)},1`,
+    '', '[Events]', 'Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text',
+  ];
+  const lines = [];
+  if (title && title.trim()) lines.push(`Dialogue: 1,${assTime(0)},${assTime(duration)},Title,,0,0,0,,${assText(title)}`);
+  for (const chunk of chunkWords(words)) {
+    const end = chunk[chunk.length - 1].end + 0.15;
+    chunk.forEach((w, i) => {
+      const to = i < chunk.length - 1 ? chunk[i + 1].start : end;
+      if (to <= w.start) return;
+      const text = chunk.map((x, j) => (j === i ? `{\\c${YELLOW}}${assText(x.text)}{\\c${WHITE}}` : assText(x.text))).join(' ');
+      lines.push(`Dialogue: 0,${assTime(w.start)},${assTime(Math.min(to, duration))},Word,,0,0,0,,${text}`);
+    });
+  }
+  return head.concat(lines).join('\n') + '\n';
+}
+const subtitleFilter = (file) => `subtitles=filename='${file}':fontsdir='${FONT_DIR}'`;
+
 /** Breaks text into lines that fit the width (drawtext does not wrap). */
 function wrap(text, maxChars) {
   const out = [];
@@ -92,7 +154,7 @@ function wrap(text, maxChars) {
  * scenes: [{ file?, color?, seconds, start, text, text_position, zoom, keep_audio }] (files already checked to be
  * the user's own). Returns the output file. onProgress(0..100).
  */
-export async function makeVideo({ scenes, format = '9:16', fade = true, music, musicVolume, voice, voiceVolume = 1, voiceStart = 0, out, work, onProgress = () => {}, signal }) {
+export async function makeVideo({ scenes, format = '9:16', fade = true, music, musicVolume, voice, voiceVolume = 1, voiceStart = 0, words, out, work, onProgress = () => {}, signal }) {
   const { w: W, h: H } = FORMATS[format] || FORMATS['9:16'];
   fs.mkdirSync(work, { recursive: true });
   const fontSize = Math.round(Math.min(W, H) / 16);
@@ -115,6 +177,11 @@ export async function makeVideo({ scenes, format = '9:16', fade = true, music, m
         args.push('-f', 'lavfi', '-t', String(seconds), '-i', `color=c=${(s.color || '#000000').replace('#', '0x')}:s=${W}x${H}:r=${FPS}`);
       }
       if (!hasAudio) args.push('-f', 'lavfi', '-t', String(seconds), '-i', 'anullsrc=r=48000:cl=stereo');
+      let sfxIdx = -1;
+      if (s.sfx && SFX.includes(s.sfx)) {
+        sfxIdx = hasAudio ? 1 : 2;
+        args.push('-i', path.join(SFX_DIR, `${s.sfx}.ogg`));
+      }
 
       const v = [];
       if (s.file) {
@@ -136,11 +203,29 @@ export async function makeVideo({ scenes, format = '9:16', fade = true, music, m
       }
       const f = fade ? Math.min(0.4, seconds / 4) : 0;
       if (f) v.push(`fade=t=in:st=0:d=${f}`, `fade=t=out:st=${(seconds - f).toFixed(3)}:d=${f}`);
+      if (words?.length) {
+        // captions of the voice-over words spoken during this scene (times relative to the scene)
+        const mine = words
+          .filter((w) => w.start + voiceStart >= total && w.start + voiceStart < total + seconds)
+          .map((w) => ({ word: w.word, start: w.start + voiceStart - total, end: Math.min(seconds, w.end + voiceStart - total) }));
+        if (mine.length) {
+          const af = path.join(work, `c${i}.ass`);
+          fs.writeFileSync(af, buildAss({ W, H, words: mine, duration: seconds }));
+          v.push(subtitleFilter(af));
+        }
+      }
       v.push('format=yuv420p');
       const a = ['aresample=48000', 'aformat=channel_layouts=stereo', `apad`, `atrim=0:${seconds}`];
       if (f) a.push(`afade=t=in:st=0:d=${f}`, `afade=t=out:st=${(seconds - f).toFixed(3)}:d=${f}`);
+      let ag = `[${hasAudio ? '0:a' : '1:a'}]${a.join(',')}[a]`;
+      if (sfxIdx >= 0) {
+        const at = s.sfx === 'riser' ? Math.max(0, seconds - 2) : 0;
+        const ms = Math.round(at * 1000);
+        ag = `[${hasAudio ? '0:a' : '1:a'}]${a.join(',')}[a0];[${sfxIdx}:a]aresample=48000,aformat=channel_layouts=stereo,adelay=${ms}|${ms},volume=0.9[sx];` +
+          `[a0][sx]amix=inputs=2:normalize=0:duration=first[a]`;
+      }
       args.push(
-        '-filter_complex', `[0:v]${v.join(',')}[v];[${hasAudio ? '0:a' : '1:a'}]${a.join(',')}[a]`,
+        '-filter_complex', `[0:v]${v.join(',')}[v];${ag}`,
         '-map', '[v]', '-map', '[a]', '-t', String(seconds), '-r', String(FPS),
         '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '21', '-c:a', 'aac', '-b:a', '160k', '-ar', '48000', '-ac', '2',
         part,
@@ -186,6 +271,85 @@ export async function makeVideo({ scenes, format = '9:16', fade = true, music, m
     }
     onProgress(100);
     return { file: out, seconds: +total.toFixed(2), width: W, height: H };
+  } finally {
+    fs.rmSync(work, { recursive: true, force: true });
+  }
+}
+
+/**
+ * One short clip from a long video: [start, end] cut, made to fit `format` (framing 'center' = crop the middle,
+ * 'fit' = whole picture over a blurred copy), word-by-word captions from the transcript words (times of the
+ * long video), an optional title box at the top and optional background music under the original sound.
+ */
+export async function cutClip({ source, start, end, format = '9:16', framing = 'center', words = [], title, music, musicVolume = 0.12, out, work, signal }) {
+  const { w: W, h: H } = FORMATS[format] || FORMATS['9:16'];
+  const dur = +(end - start).toFixed(2);
+  fs.mkdirSync(work, { recursive: true });
+  try {
+    const info = await probe(source);
+    const args = ['-ss', start.toFixed(2), '-t', dur.toFixed(2), '-i', source];
+    if (music) args.push('-stream_loop', '-1', '-i', music);
+    let g =
+      framing === 'fit'
+        ? `[0:v]split=2[bg][fg];[bg]scale=${W / 8}:${H / 8}:force_original_aspect_ratio=increase,crop=${W / 8}:${H / 8},boxblur=6:2,` +
+          `eq=brightness=-0.08,scale=${W}:${H}[bgb];[fg]scale=${W}:${H}:force_original_aspect_ratio=decrease[fgs];[bgb][fgs]overlay=(W-w)/2:(H-h)/2`
+        : `[0:v]scale=${W}:${H}:force_original_aspect_ratio=increase,crop=${W}:${H}`;
+    g += `,setsar=1,fps=${FPS}`;
+    const mine = words
+      .filter((w) => w.start >= start - 0.05 && w.end <= end + 0.05)
+      .map((w) => ({ word: w.word, start: Math.max(0, w.start - start), end: Math.min(dur, w.end - start) }));
+    if (mine.length || title) {
+      const af = path.join(work, 'captions.ass');
+      fs.writeFileSync(af, buildAss({ W, H, words: mine, title, duration: dur }));
+      g += `,${subtitleFilter(af)}`;
+    }
+    g += ',format=yuv420p[v]';
+    const fo = Math.min(1, dur / 6);
+    const src = info.has_audio ? '[0:a]aresample=48000,aformat=channel_layouts=stereo' : null;
+    if (music) {
+      g += `;[1:a]aresample=48000,aformat=channel_layouts=stereo,atrim=0:${dur},volume=${musicVolume}[m]`;
+      g += src ? `;${src}[s];[s][m]amix=inputs=2:normalize=0:duration=first` : `;[m]anull`;
+    } else g += src ? `;${src}` : `;anullsrc=r=48000:cl=stereo,atrim=0:${dur}`;
+    g += `,afade=t=out:st=${(dur - fo).toFixed(2)}:d=${fo.toFixed(2)},alimiter=limit=0.95[a]`;
+    const tmp = path.join(work, 'clip.mp4');
+    args.push('-filter_complex', g, '-map', '[v]', '-map', '[a]', '-t', String(dur), '-r', String(FPS),
+      '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '22', '-c:a', 'aac', '-b:a', '160k', '-ar', '48000', '-movflags', '+faststart', tmp);
+    await ff(args, { signal });
+    moveFile(tmp, out);
+    return { file: out, seconds: dur, width: W, height: H };
+  } finally {
+    fs.rmSync(work, { recursive: true, force: true });
+  }
+}
+
+/**
+ * YouTube thumbnail: 1280x720 JPEG (under 2 MB) from a picture or a video frame, with big outlined text.
+ * position: where the text goes; color: text colour (#rrggbb).
+ */
+export async function makeThumbnail({ file, at = 1, text, position = 'left', color = '#FFE600', out, work, signal }) {
+  const W = 1280;
+  const H = 720;
+  fs.mkdirSync(work, { recursive: true });
+  try {
+    const args = isVideo(file) ? ['-ss', String(at), '-i', file] : ['-i', file];
+    const v = [`scale=${W}:${H}:force_original_aspect_ratio=increase`, `crop=${W}:${H}`, 'setsar=1'];
+    if (text) {
+      const size = text.length <= 18 ? 118 : text.length <= 34 ? 96 : 78;
+      const lines = wrap(text, position === 'center' ? 16 : 12);
+      const tf = path.join(work, 't.txt');
+      fs.writeFileSync(tf, lines);
+      // darker side behind the text so it reads on any picture
+      const shade = { left: `drawbox=x=0:y=0:w=${W * 0.62}:h=${H}:color=black@0.45:t=fill`, right: `drawbox=x=${W * 0.38}:y=0:w=${W * 0.62}:h=${H}:color=black@0.45:t=fill`,
+        center: `drawbox=x=0:y=${H * 0.25}:w=${W}:h=${H * 0.5}:color=black@0.45:t=fill`, bottom: `drawbox=x=0:y=${H * 0.55}:w=${W}:h=${H * 0.45}:color=black@0.5:t=fill` }[position];
+      const x = { left: 'w*0.05', right: 'w*0.95-text_w', center: '(w-text_w)/2', bottom: '(w-text_w)/2' }[position];
+      const y = { left: '(h-text_h)/2', right: '(h-text_h)/2', center: '(h-text_h)/2', bottom: 'h*0.92-text_h' }[position];
+      v.push(shade, `drawtext=fontfile='${FONT}':textfile='${tf}':expansion=none:fontsize=${size}:fontcolor=${color.replace('#', '0x')}:borderw=${Math.round(size / 12)}:bordercolor=black:line_spacing=${Math.round(size * 0.12)}:x=${x}:y=${y}`);
+    }
+    for (const q of [2, 4, 7]) {
+      await ff([...args, '-frames:v', '1', '-vf', v.join(','), '-q:v', String(q), out], { signal });
+      if (fs.statSync(out).size < 2_000_000) break;
+    }
+    return { file: out, width: W, height: H };
   } finally {
     fs.rmSync(work, { recursive: true, force: true });
   }

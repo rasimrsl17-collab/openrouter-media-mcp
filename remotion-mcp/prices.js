@@ -26,6 +26,8 @@ export const PRICES = {
   // speech: Gemini 3.8 Flash TTS is $0.50 / 1M input tokens and $9 / 1M output (audio) tokens; the real cost of each
   // call is read from OpenRouter (generation lookup); this per-1000-characters figure is only the amount held first
   speechHoldPer1kChars: { 'google/gemini-3.8-flash-tts': 0.05 },
+  // speech-to-text, per second of audio (openrouter.ai/openai/whisper-large-v3: $0.000008/s = $0.029 an hour)
+  sttPerSecond: { 'openai/whisper-large-v3': 0.000008 },
 };
 
 /** Price per second for a video model at a resolution (null if not published). */

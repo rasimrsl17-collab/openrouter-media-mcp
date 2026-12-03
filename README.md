@@ -13,7 +13,8 @@ fast video editing with FFmpeg (no browser), and posting to the user's own socia
 - Read-only checks: `deploy/diag-media.sh`, `deploy/credit-audit.sh`, `deploy/model-prices.sh`, `deploy/list-tools.sh`.
 
 Tools: `studio_guide`, `read_website`, `import_media`, `make_video`, `extend_audio`, `job_status`, `cancel_job`, `generate_image`, `generate_video`,
-`generate_speech`, `generate_music`, `credit_status`, `get_media_info`, with a Pixabay key `find_stock` (free stock clips/photos,
+`generate_speech`, `generate_music`, `credit_status`, `get_media_info`, `load_video` + `get_video_transcript` + `cut_clips`
+(long video -> vertical clips with word captions, Whisper speech-to-text, real cost charged), `make_thumbnail`, with a Pixabay key `find_stock` (free stock clips/photos,
 saved on the server, searches cached 24 h; `PIX_SET=1 bash deploy/install-remotion-mcp.sh` to set the key), and with a Post for Me key `social_accounts`,
 `social_connect_account`, `social_post`, `social_post_status`.
 

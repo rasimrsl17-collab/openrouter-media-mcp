@@ -27,9 +27,11 @@ pfm.get('/v1/social-accounts', (req, res) => {
 });
 pfm.post('/v1/social-posts', (req, res) => {
   const id = `sp_${posts.size + 1}`;
-  posts.set(id, { id, status: 'processed', ...req.body });
+  posts.set(id, { id, status: req.body.scheduled_at ? 'scheduled' : 'processed', ...req.body });
   res.json(posts.get(id));
 });
+pfm.get('/v1/social-posts', (req, res) => res.json({ data: [...posts.values()].filter((p) => (!req.query.external_id || p.external_id === req.query.external_id) && (!req.query.status || p.status === req.query.status)) }));
+pfm.delete('/v1/social-posts/:id', (req, res) => (posts.delete(req.params.id) ? res.json({ success: true }) : res.status(404).json({ message: 'not found' })));
 pfm.get('/v1/social-posts/:id', (req, res) => (posts.has(req.params.id) ? res.json(posts.get(req.params.id)) : res.status(404).json({ message: 'not found' })));
 pfm.get('/v1/social-post-results', (req, res) => {
   const p = posts.get(req.query.post_id);
@@ -124,5 +126,19 @@ for (let i = 0; i < 2; i++) {
   if (i === 1) assert.ok(x.err && /Daily limit of posts/.test(x.err), x.err);
 }
 ok('daily post limit per user');
+const later = new Date(Date.now() + 86400_000).toISOString();
+const bStill = (await call(B, 'make_video', { scenes: [{ color: '#402020', seconds: 1 }], wait_seconds: 60 })).j.result.url;
+const bt = (await call(B, 'social_post', { caption: 'Sabah', media_urls: [bStill], account_ids: [bAcc[0].id], scheduled_at: later })).j.confirm_token;
+const bp = await call(B, 'social_post', { caption: 'Sabah', media_urls: [bStill], account_ids: [bAcc[0].id], scheduled_at: later, confirm_token: bt });
+assert.equal(bp.j.published, true, JSON.stringify(bp));
+let sch = await call(B, 'social_scheduled', {});
+assert.deepEqual(sch.j.posts.map((p) => p.post_id), [bp.j.post_id]);
+assert.equal((await call(A, 'social_scheduled', {})).j.posts.length, 0, 'alice does not see bob posts');
+assert.ok((await call(A, 'social_cancel_post', { post_id: bp.j.post_id })).err, 'alice cannot cancel bob post');
+assert.ok(/only scheduled/.test((await call(A, 'social_cancel_post', { post_id: 'sp_1' })).err), 'a published post cannot be cancelled');
+const cx = await call(B, 'social_cancel_post', { post_id: bp.j.post_id });
+assert.equal(cx.j.cancelled, true);
+assert.equal((await call(B, 'social_scheduled', {})).j.posts.length, 0);
+ok('scheduled posts: listed per user, cancelled only by the owner, published ones refused');
 console.log('ALL SOCIAL CHECKS PASSED');
 process.exit(0);

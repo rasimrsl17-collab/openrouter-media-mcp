@@ -3,15 +3,17 @@ FROM node:22-bookworm-slim
 
 ENV NODE_ENV=production PORT=3700 DATA_DIR=/data/remotion
 
-# FFmpeg (text on screen, fades, webp pictures, audio mixing) and fonts with Azerbaijani/Turkish letters
+# FFmpeg (text on screen, captions with libass, fades, webp pictures, audio mixing, mp3 for speech-to-text) and fonts with Azerbaijani/Turkish letters
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates ffmpeg fonts-dejavu-core \
     && rm -rf /var/lib/apt/lists/* \
-    && ffmpeg -hide_banner -filters | grep -q drawtext && test -f /usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf
+    && ffmpeg -hide_banner -filters | grep -q drawtext && ffmpeg -hide_banner -filters | grep -q ' subtitles ' \
+    && ffmpeg -hide_banner -encoders | grep -q libmp3lame && test -f /usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf
 
 WORKDIR /app
 COPY package.json package-lock.json ./
 RUN npm ci --omit=dev --no-audit --no-fund
-COPY server.js budget.js media.js prices.js egress.js social.js editor.js web.js stock.js guide.md ./
+COPY server.js budget.js media.js prices.js egress.js social.js editor.js web.js stock.js clips.js guide.md ./
+COPY sfx ./sfx
 COPY test/smoke.mjs ./test/smoke.mjs
 
 RUN mkdir -p /data/remotion && chmod 700 /data/remotion

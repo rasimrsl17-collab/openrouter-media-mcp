@@ -19,7 +19,7 @@ jobs:
           docker volume create studio-data
           docker run --rm -v studio-data:/data -e TEST_DATA_ROOT=/data \
             -v "$PWD/remotion-mcp/test:/app/test:ro" -w /app studio-test \
-            sh -c 'node test/choice.mjs && node test/edit.mjs && node test/media.mjs && node test/social.mjs && node test/stock.mjs'
+            sh -c 'node test/choice.mjs && node test/edit.mjs && node test/media.mjs && node test/social.mjs && node test/stock.mjs && node test/clips.mjs'
       - name: Server starts in the image and answers
         run: |
           docker run -d --name studio-check -e MCP_SHARED_SECRET=x -v studio-data:/data/remotion studio-test
