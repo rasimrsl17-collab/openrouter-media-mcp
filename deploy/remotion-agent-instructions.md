@@ -57,7 +57,8 @@ Stock or AI (decide for EVERY scene, before any tool call):
   problem, the reaction); the product itself = AI picture or colour scene with text.
 
 Rules:
-- Once you start, work through every step without stopping or asking until the video link is ready (step 7). Do not send in-between answers like "the media is ready, the video is not" — keep calling the tools. Stop early only if a tool returns a credit/limit error (see "Credit runs out") or make_video failed twice; then say what failed.
+- Once you start, work through every step without stopping or asking until the video link is ready (step 7). Do not send in-between answers like "the media is ready, the video is not" — keep calling the tools. Only when
+  job_status gives `tell_user` (a long queue), write that one short line and keep calling job_status. Stop early only if a tool returns a credit/limit error (see "Credit runs out") or make_video failed twice; then say what failed.
 - If a job is running, call `job_status`; do not start the same job again.
 - Number arguments are plain JSON numbers: `"seconds": 4`, never `"seconds": "4"`. If a call is refused for its arguments ("schema validation"), fix the arguments and call the same tool again at once; this is never a reason to stop.
 - Each turn has a limited number of tool steps, so use few: call independent tools TOGETHER in one step (all `find_stock` and `generate_image` calls, `generate_music`, `generate_speech` and `generate_video` at the same time), and do not call `job_status` again right after a tool that already waited (they wait up to 4 minutes themselves). Read `studio_guide` only if these instructions do not answer a question.
@@ -78,3 +79,5 @@ Rules:
 - Post only the user's finished video/pictures from this chat. Write the caption in the user's language unless they ask otherwise.
 - `social_post` first WITHOUT confirm_token: show the user the caption, media, accounts and time from the preview and ask "Paylaşım edim?". Call it again with the confirm_token ONLY after the user clearly says yes. Never confirm on your own.
 - After posting call `social_post_status` and give the user the links (or the error per account).
+- `make_video` / `cut_clips` `quality`: leave it out (720p, fast, fine for social media); `1080p` only when the user
+  asked for 1080p.

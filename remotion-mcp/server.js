@@ -17,7 +17,7 @@ import { CreditError, available, initBudget, pendingFor } from './budget.js';
 import * as media from './media.js';
 import { safeDownload } from './egress.js';
 import * as social from './social.js';
-import { EditError, FORMATS, SFX, SFX_FILES, cutClip, extendAudio, makeThumbnail, makeVideo, probe } from './editor.js';
+import { EditError, FORMATS, SFX, SFX_FILES, cutClip, frameSize, extendAudio, makeThumbnail, makeVideo, probe } from './editor.js';
 import { WebError, importMedia, readWebsite } from './web.js';
 import * as stock from './stock.js';
 import * as clips from './clips.js';
@@ -29,7 +29,7 @@ const SECRET = env('MCP_SHARED_SECRET', '');
 const DATA_DIR = path.resolve(env('DATA_DIR', '/data/remotion'));
 const PUBLIC = env('PUBLIC_BASE_URL', `http://localhost:${PORT}`).replace(/\/+$/, '');
 // one edit at a time uses all the CPU and finishes each video sooner than two sharing it
-const EDIT_PARALLEL = Number(env('EDIT_PARALLEL', '1'));
+const EDIT_PARALLEL = Number(env('EDIT_PARALLEL', '2')); // two lanes: a long job does not block everyone
 const MAX_SECONDS = Number(env('EDIT_MAX_SECONDS', '600')); // longest edited video / extended music (10 minutes)
 const MAX_SCENES = Number(env('EDIT_MAX_SCENES', '200'));
 const MIN_FREE_MB = Number(env('MIN_FREE_MB', '600'));
@@ -151,11 +151,26 @@ function freeMb() {
   return os.freemem() / 1048576;
 }
 
+// Fair queue: users with fewer jobs running go first, then the shortest job; waiting makes a job count as
+// shorter (10 s less per minute waited), so a long job is never left behind for ever.
+// job.work = estimated work units (output seconds x size factor); RATE learns real seconds per unit.
+let RATE = 0.35;
+const runningOf = (uid) => [...jobs.values()].filter((j) => j.uid === uid && j.state === 'running' && !j.media).length;
+const priority = (j, now) => [runningOf(j.uid), (j.work || 30) - (now - j.created) / 6000];
+function ordered() {
+  const now = Date.now();
+  return queue
+    .filter((j) => j.state === 'queued')
+    .map((j) => ({ j, p: priority(j, now) }))
+    .sort((a, b) => a.p[0] - b.p[0] || a.p[1] - b.p[1] || a.j.created - b.j.created)
+    .map((x) => x.j);
+}
 function pump() {
   while (running < EDIT_PARALLEL && queue.length) {
     if (freeMb() < MIN_FREE_MB && running > 0) break; // wait for memory
-    const job = queue.shift();
-    if (job.state === 'cancelled') continue;
+    const job = ordered()[0];
+    queue.splice(0, queue.length, ...queue.filter((j) => j !== job && j.state === 'queued'));
+    if (!job) break;
     running++;
     runEdit(job).finally(() => {
       running--;
@@ -179,10 +194,22 @@ async function runEdit(job) {
     if (job.onFail) job.onFail();
   }
   job.finished = Date.now();
+  if (job.state === 'done' && job.work > 5) RATE = Math.min(3, Math.max(0.05, RATE * 0.8 + ((job.finished - job.started) / 1000 / job.work) * 0.2));
 }
 
-function startEdit(uid, label, task) {
-  const job = { id: crypto.randomBytes(6).toString('hex'), uid, spec: { mode: label }, task, abort: new AbortController(), state: 'queued', created: Date.now(), progress: 0 };
+/** Seconds until a queued job starts and ends (estimate). */
+function waitEstimate(job) {
+  const ahead = ordered();
+  const i = ahead.indexOf(job);
+  const before = ahead.slice(0, Math.max(0, i)).reduce((s, j) => s + (j.work || 30), 0);
+  const busy = [...jobs.values()].filter((j) => j.state === 'running' && !j.media)
+    .reduce((s, j) => s + Math.max(0, (j.work || 30) * (1 - (j.progress || 0) / 100)), 0);
+  const start = Math.round(((before + busy) / EDIT_PARALLEL) * RATE);
+  return { position: i + 1, start_in_seconds: start, done_in_seconds: start + Math.round((job.work || 30) * RATE) };
+}
+
+function startEdit(uid, label, task, work = 30) {
+  const job = { id: crypto.randomBytes(6).toString('hex'), uid, spec: { mode: label }, task, work, abort: new AbortController(), state: 'queued', created: Date.now(), progress: 0 };
   jobs.set(job.id, job);
   queue.push(job);
   pump();
@@ -230,7 +257,14 @@ function startMediaJob(uid, label, task, finish, id) {
 
 function view(job) {
   const v = { job_id: job.id, kind: job.spec.mode, state: job.state };
-  if (job.state === 'queued') v.queue_position = queue.indexOf(job) + 1;
+  if (job.state === 'queued') {
+    const w = waitEstimate(job);
+    v.queue_position = w.position;
+    v.ready_in_seconds = w.done_in_seconds;
+    if (w.start_in_seconds > 20)
+      v.tell_user = `In one short line tell the user the video is in the queue (about ${Math.max(1, Math.round(w.done_in_seconds / 60))} min), then keep calling job_status.`;
+  }
+  if (job.state === 'running' && !job.media && job.work) v.ready_in_seconds = Math.round(job.work * RATE * (1 - (job.progress || 0) / 100));
   if (job.state === 'running' && job.stage) v.stage = job.stage;
   if (job.state === 'running' && !job.media) v.progress_percent = job.progress;
   if (job.state === 'queued' || job.state === 'running') {
@@ -357,6 +391,7 @@ const tools = {
       music_volume: z.number().min(0).max(2).optional().describe('default 0.25 with a voice-over, else 0.8'),
       voice_url: z.string().url().optional(),
       voice_start: z.number().min(0).max(600).default(0).describe('seconds from the start when the voice-over begins'),
+      quality: z.enum(['720p', '1080p']).default('720p').describe('output size: 720p (fast, enough for social media); 1080p only if the user asked for 1080p'),
       captions: z.boolean().default(false)
         .describe('word-by-word captions of the voice-over (spoken word highlighted), only with voice_url and only if the user wants captions; then put scene text at the top'),
       captions_language: z.string().regex(/^[a-z]{2}$/).optional().describe('language of the voice-over, e.g. az, en, tr (better captions)'),
@@ -403,11 +438,11 @@ const tools = {
           job.stage = 'editing';
         }
         const r = await makeVideo({
-          scenes, format: a.format, fade: a.fade, music, musicVolume: a.music_volume, voice, voiceStart: a.voice_start, words, out,
+          scenes, format: a.format, quality: a.quality, fade: a.fade, music, musicVolume: a.music_volume, voice, voiceStart: a.voice_start, words, out,
           work, signal: job.abort.signal, onProgress: (p) => (job.progress = p),
         });
         return { ok: true, url: fileUrl(uid, r.file), seconds: r.seconds, size: `${r.width}x${r.height}`, ...(note ? { note } : {}) };
-      });
+      }, total * (a.quality === '1080p' ? 1 : 0.55));
       job.files = [...scenes.map((s) => s.file).filter(Boolean), music, voice].filter(Boolean);
       job.onFail = () => take(uid, 'edit', -1);
       return waitFor(job, a.wait_seconds, signal);
@@ -507,6 +542,7 @@ const tools = {
       framing: z.enum(['center', 'fit']).default('center')
         .describe('center = crop the middle (a person speaking in the middle); fit = the whole picture over a blurred copy (slides, screen recordings, two people)'),
       captions: z.boolean().default(true),
+      quality: z.enum(['720p', '1080p']).default('720p').describe('720p (fast, enough for social media); 1080p only if the user asked for 1080p'),
       music_url: z.string().url().optional().describe('background music made in this chat (kept quiet under the speech)'),
       wait_seconds: z.number().int().min(0).max(WAIT_MAX).default(WAIT_MAX),
     }),
@@ -532,14 +568,15 @@ const tools = {
         for (const [i, c] of parts.entries()) {
           const file = path.join(mediaDir(uid), `clip-${Date.now()}-${crypto.randomBytes(3).toString('hex')}.mp4`);
           const r = await cutClip({
-            source, start: c.start, end: c.end, format: a.format, framing: a.framing, words: a.captions ? m.words : [], title: c.title, music,
+            source, start: c.start, end: c.end, format: a.format, quality: a.quality, framing: a.framing, words: a.captions ? m.words : [], title: c.title, music,
             out: file, work: path.join(DATA_DIR, 'tmp', `clip-${job.id}-${i}`), signal: job.abort.signal,
           });
           out.push({ url: fileUrl(uid, r.file), start: c.start, end: c.end, seconds: r.seconds, ...(c.title ? { title: c.title } : {}) });
           job.progress = Math.round(((i + 1) / parts.length) * 100);
         }
-        return { ok: true, clips: out, size: `${FORMATS[a.format].w}x${FORMATS[a.format].h}` };
-      });
+        const sz = frameSize(a.format, a.quality);
+        return { ok: true, clips: out, size: `${sz.w}x${sz.h}` };
+      }, parts.reduce((s, c) => s + c.end - c.start, 0) * (a.quality === '1080p' ? 1.2 : 0.7));
       job.files = [source, music].filter(Boolean);
       job.onFail = () => take(uid, 'edit', -parts.length);
       return waitFor(job, a.wait_seconds, signal);
@@ -595,7 +632,7 @@ const tools = {
       const out = path.join(mediaDir(uid), `long-${Date.now()}-${crypto.randomBytes(3).toString('hex')}.mp3`);
       const job = startEdit(uid, 'audio', (job) =>
         extendAudio({ file, seconds: a.seconds, out, signal: job.abort.signal }).then((r) => ({ ok: true, url: fileUrl(uid, r.file), seconds: r.seconds })),
-      );
+      a.seconds * 0.05);
       job.files = [file];
       return waitFor(job, a.wait_seconds, signal);
     },

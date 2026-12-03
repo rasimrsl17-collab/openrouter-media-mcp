@@ -90,7 +90,7 @@ r = await call('get_video_transcript', { video_id: vid, from_seconds: 30, to_sec
 assert.ok(r.transcript.split('\n').every((l) => { const [, a, b] = /\| ([\d.]+)-([\d.]+)s\]/.exec(l); return Number(b) > 30 && Number(a) < 40; }));
 ok('transcript of one part of the video');
 
-r = await wait(await call('cut_clips', { video_id: vid, clips: [{ start: 10.3, end: 31, title: 'Bunu bilmirdiniz!' }, { start: 40, end: 52 }] }));
+r = await wait(await call('cut_clips', { video_id: vid, quality: '1080p', clips: [{ start: 10.3, end: 31, title: 'Bunu bilmirdiniz!' }, { start: 40, end: 52 }] }));
 assert.equal(r.state, 'done', JSON.stringify(r));
 assert.equal(r.result.clips.length, 2);
 for (const cl of r.result.clips) {
@@ -113,8 +113,8 @@ ok('captions are drawn in the caption area');
 r = await wait(await call('cut_clips', { video_id: vid, clips: [{ start: 0, end: 8 }], format: '16:9', framing: 'fit', captions: false }));
 assert.equal(r.state, 'done', JSON.stringify(r));
 const v2 = info(local(r.result.clips[0].url)).streams.find((s) => s.codec_type === 'video');
-assert.equal(`${v2.width}x${v2.height}`, '1920x1080');
-ok('16:9 clip with fit framing, no captions');
+assert.equal(`${v2.width}x${v2.height}`, '1280x720');
+ok('16:9 clip with fit framing, no captions, 720p by default');
 
 r = await call('cut_clips', { video_id: vid, clips: [{ start: 69, end: 69.5 }] });
 assert.match(r.error, /3-180 s/);
@@ -122,7 +122,7 @@ ok('too short clip refused');
 
 const im = await call('import_media', { url: 'http://127.0.0.1:4795/voice.mp3' });
 const before = seen.filter((x) => x.path === '/audio/transcriptions').length;
-r = await wait(await call('make_video', { scenes: [{ color: '#203040', seconds: 3, text: 'Yuxarı', text_position: 'top' }, { color: '#402030', seconds: 3 }], voice_url: im.url, captions: true, captions_language: 'az' }));
+r = await wait(await call('make_video', { quality: '1080p', scenes: [{ color: '#203040', seconds: 3, text: 'Yuxarı', text_position: 'top' }, { color: '#402030', seconds: 3 }], voice_url: im.url, captions: true, captions_language: 'az' }));
 assert.equal(r.state, 'done', JSON.stringify(r));
 assert.ok(!r.result.note, r.result.note);
 assert.equal(seen.filter((x) => x.path === '/audio/transcriptions').length, before + 1);

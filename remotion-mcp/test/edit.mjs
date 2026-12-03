@@ -96,25 +96,25 @@ assert.ok(!r.err, r.err);
 let j = await until(A, r.j);
 assert.equal(j.state, 'done', JSON.stringify(j));
 assert.equal(j.result.seconds, 9);
-assert.equal(j.result.size, '1080x1920');
+assert.equal(j.result.size, '720x1280'); // 720p by default (fast)
 const out = '/tmp/rm-edit.mp4';
 const res = await fetch(j.result.url);
 assert.equal(res.status, 200);
 fs.writeFileSync(out, Buffer.from(await res.arrayBuffer()));
 const info = JSON.parse(execFileSync('ffprobe', ['-v', 'error', '-show_streams', '-show_format', '-of', 'json', out]));
 const v = info.streams.find((s) => s.codec_type === 'video');
-assert.equal(`${v.width}x${v.height}`, '1080x1920');
+assert.equal(`${v.width}x${v.height}`, '720x1280');
 assert.ok(info.streams.some((s) => s.codec_type === 'audio'));
 assert.ok(Math.abs(Number(info.format.duration) - 9) < 0.3, info.format.duration);
-ok(`colour + picture + clip (cut from 1 s) + text + music + voice -> 9 s 1080x1920 with sound in ${((Date.now() - t0) / 1000).toFixed(1)} s`);
+ok(`colour + picture + clip (cut from 1 s) + text + music + voice -> 9 s 720x1280 (default size) with sound in ${((Date.now() - t0) / 1000).toFixed(1)} s`);
 
 // without music and voice (the joined file is moved, possibly across file systems: temp dir vs data volume)
-r = await call(A, 'make_video', { format: '16:9', scenes: [{ color: '#101a2b', seconds: 2, text: 'Başlıq' }, { url: url('alice', 'img-1.webp'), seconds: 2 }], wait_seconds: 60 });
+r = await call(A, 'make_video', { format: '16:9', quality: '1080p', scenes: [{ color: '#101a2b', seconds: 2, text: 'Başlıq' }, { url: url('alice', 'img-1.webp'), seconds: 2 }], wait_seconds: 60 });
 j = await until(A, r.j);
 assert.equal(j.state, 'done', JSON.stringify(j));
 assert.equal((await fetch(j.result.url)).status, 200);
 assert.equal(j.result.size, '1920x1080');
-ok('video without music/voice (16:9) is saved');
+ok('video without music/voice (16:9, 1080p when asked) is saved');
 
 r = await call(B, 'make_video', { scenes: [{ url: url('alice', 'img-1.webp') }] });
 assert.ok(r.err && /not a file made in this chat/.test(r.err), r.err);

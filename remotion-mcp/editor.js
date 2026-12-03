@@ -15,6 +15,13 @@ const FFPROBE = process.env.FFPROBE_BIN || 'ffprobe';
 const FONT = process.env.EDIT_FONT || '/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf';
 const FPS = 30;
 
+/** Output size: FORMATS is 1080p; '720p' (the default) is 2/3 of it — about 1.8x faster to render. */
+export function frameSize(format = '9:16', quality = '720p') {
+  const f = FORMATS[format] || FORMATS['9:16'];
+  if (quality === '1080p') return { w: f.w, h: f.h };
+  const even = (x) => Math.round(x / 2) * 2;
+  return { w: even((f.w * 2) / 3), h: even((f.h * 2) / 3) };
+}
 export const FORMATS = {
   '9:16': { w: 1080, h: 1920 },
   '16:9': { w: 1920, h: 1080 },
@@ -167,8 +174,8 @@ function wrap(text, maxChars) {
  * scenes: [{ file?, color?, seconds, start, text, text_position, zoom, keep_audio }] (files already checked to be
  * the user's own). Returns the output file. onProgress(0..100).
  */
-export async function makeVideo({ scenes, format = '9:16', fade = true, music, musicVolume, voice, voiceVolume = 1, voiceStart = 0, words, out, work, onProgress = () => {}, signal }) {
-  const { w: W, h: H } = FORMATS[format] || FORMATS['9:16'];
+export async function makeVideo({ scenes, format = '9:16', quality = '720p', fade = true, music, musicVolume, voice, voiceVolume = 1, voiceStart = 0, words, out, work, onProgress = () => {}, signal }) {
+  const { w: W, h: H } = frameSize(format, quality);
   fs.mkdirSync(work, { recursive: true });
   const fontSize = Math.round(Math.min(W, H) / 16);
   const maxChars = Math.max(10, Math.floor((W * 0.86) / (fontSize * 0.58)));
@@ -294,8 +301,8 @@ export async function makeVideo({ scenes, format = '9:16', fade = true, music, m
  * 'fit' = whole picture over a blurred copy), word-by-word captions from the transcript words (times of the
  * long video), an optional title box at the top and optional background music under the original sound.
  */
-export async function cutClip({ source, start, end, format = '9:16', framing = 'center', words = [], title, music, musicVolume = 0.12, out, work, signal }) {
-  const { w: W, h: H } = FORMATS[format] || FORMATS['9:16'];
+export async function cutClip({ source, start, end, format = '9:16', quality = '720p', framing = 'center', words = [], title, music, musicVolume = 0.12, out, work, signal }) {
+  const { w: W, h: H } = frameSize(format, quality);
   const dur = +(end - start).toFixed(2);
   fs.mkdirSync(work, { recursive: true });
   try {
@@ -304,7 +311,7 @@ export async function cutClip({ source, start, end, format = '9:16', framing = '
     if (music) args.push('-stream_loop', '-1', '-i', music);
     let g =
       framing === 'fit'
-        ? `[0:v]split=2[bg][fg];[bg]scale=${W / 8}:${H / 8}:force_original_aspect_ratio=increase,crop=${W / 8}:${H / 8},boxblur=6:2,` +
+        ? `[0:v]split=2[bg][fg];[bg]scale=${Math.round(W / 8)}:${Math.round(H / 8)}:force_original_aspect_ratio=increase,crop=${Math.round(W / 8)}:${Math.round(H / 8)},boxblur=6:2,` +
           `eq=brightness=-0.08,scale=${W}:${H}[bgb];[fg]scale=${W}:${H}:force_original_aspect_ratio=decrease[fgs];[bgb][fgs]overlay=(W-w)/2:(H-h)/2`
         : `[0:v]scale=${W}:${H}:force_original_aspect_ratio=increase,crop=${W}:${H}`;
     g += `,setsar=1,fps=${FPS}`;
