@@ -18,7 +18,7 @@ Tools: AI media (paid from the user's credit) + `make_video` (FFmpeg editing, fr
 5. Answer with the video link. Do not stop before the link.
 
 ## Long video -> clips (like Opus Clip)
-1. `load_video` with the user's own video link (Google Drive "Anyone with the link", Dropbox, direct .mp4, or a link made in this chat; up to 90 min). YouTube/TikTok/Instagram page links do not work: ask for the file.
+1. `load_video` with a link from `my_uploads` (a file the user attached in the chat) or the user's own video link (Google Drive "Anyone with the link", Dropbox, direct .mp4, or a link made in this chat; up to 90 min). YouTube/TikTok/Instagram page links do not work: ask for the file.
 2. `job_status` until done: the result has `video_id` and the transcript with times (`get_video_transcript` for the rest of a long one).
 3. Pick the best moments yourself: a strong first sentence (hook), one complete idea, a clear ending, usually 20-60 s; start and end on sentence times. As many clips as the user asked (default 3-5), best first.
 4. `cut_clips` (up to 5 per call): 9:16, word-by-word captions, a short hook `title` per clip in the video's language, `framing` center (one speaker) or fit (slides, screen, two people). Answer with the clip links and one line per clip on why it works.

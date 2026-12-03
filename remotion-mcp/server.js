@@ -794,6 +794,46 @@ const tools = {
       }
     : {}),
 
+  ...(process.env.LC_UPLOADS_DIR
+    ? {
+        my_uploads: {
+          description:
+            'Files the user uploaded in this chat app (video, audio, pictures; newest first). Without `name`: the list. ' +
+            'With `name`: the file is copied into this chat and you get a link for load_video, cut_clips, make_video, get_media_info.',
+          schema: z.object({ name: z.string().max(300).optional().describe('a name from the list') }),
+          run: async (a, uid) => {
+            if (!/^[A-Za-z0-9_-]{6,64}$/.test(uid)) throw new UserError('Uploads are not available for this account.');
+            const dir = path.join(process.env.LC_UPLOADS_DIR, uid);
+            const KIND = /\.(mp4|mov|m4v|webm|mkv|avi|mp3|wav|m4a|aac|ogg|flac|png|jpe?g|webp)$/i;
+            let files = [];
+            try {
+              files = fs.readdirSync(dir, { withFileTypes: true })
+                .filter((d) => d.isFile() && KIND.test(d.name))
+                .map((d) => ({ file: d.name, st: fs.statSync(path.join(dir, d.name)) }))
+                .sort((x, y) => y.st.mtimeMs - x.st.mtimeMs);
+            } catch {}
+            // stored as "<file id>__<staged name>"; the staged name may start with another "<uuid>-"
+            const shown = (f) => f.replace(/^[0-9a-f-]{36}__/i, '').replace(/^[0-9a-f-]{36}-/i, '');
+            if (!a.name) {
+              if (!files.length) return { files: [], hint: 'No video/audio/picture uploads yet. The user can attach a file with + in the chat, or give a link (import_media / load_video).' };
+              return { files: files.slice(0, 20).map((f) => ({ name: shown(f.file), size_mb: +(f.st.size / 1048576).toFixed(1), uploaded: new Date(f.st.mtimeMs).toISOString() })) };
+            }
+            const hit = files.find((f) => shown(f.file) === a.name.trim()) || files.find((f) => f.file === a.name.trim());
+            if (!hit) throw new UserError('No upload with that name: call my_uploads without name for the list.');
+            const ext = path.extname(hit.file).toLowerCase();
+            const out = path.join(mediaDir(uid), `upload-${Date.now()}-${crypto.randomBytes(3).toString('hex')}${ext}`);
+            fs.mkdirSync(path.dirname(out), { recursive: true });
+            await fs.promises.copyFile(path.join(dir, hit.file), out);
+            let info = {};
+            try {
+              info = await probe(out);
+            } catch {}
+            return { ok: true, url: fileUrl(uid, out), name: shown(hit.file), ...(info.seconds ? { seconds: info.seconds } : {}), ...(info.width ? { size: `${info.width}x${info.height}` } : {}) };
+          },
+        },
+      }
+    : {}),
+
   import_media: {
     description:
       'Save a picture (png/jpg/webp), video (mp4) or audio (mp3/wav) from a web link (also Google Drive "anyone with the link" and Dropbox share links) into this chat, e.g. a product photo ' +

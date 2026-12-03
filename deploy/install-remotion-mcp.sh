@@ -181,10 +181,14 @@ PREV=no
 if docker image inspect "$NAME:latest" >/dev/null 2>&1; then docker tag "$NAME:latest" "$NAME:previous" && PREV=yes; fi
 docker build -t "$NAME:latest" "$REPO/remotion-mcp"
 NET="$(docker inspect "$API_CONTAINER" --format '{{range $k, $v := .NetworkSettings.Networks}}{{$k}} {{end}}' | awk '{print $1}')"
+# files users upload in the chat (LibreChat local storage), read-only: the studio can use them
+UPLOADS_MOUNT=""
+[ -d "$LC_DIR/uploads" ] && UPLOADS_MOUNT="$LC_DIR/uploads"
 run_container() { # $1 = image
   docker rm -f "$NAME" >/dev/null 2>&1 || true
   docker run -d --init --name "$NAME" --network "$NET" --env-file "$ENVF" \
-    --memory "$MEM" ${CPUS:+--cpus "$CPUS"} --shm-size 1g -v remotion-data:/data/remotion --restart unless-stopped "$1" >/dev/null
+    --memory "$MEM" ${CPUS:+--cpus "$CPUS"} --shm-size 1g -v remotion-data:/data/remotion \
+    ${UPLOADS_MOUNT:+-v "$UPLOADS_MOUNT:/lc-uploads:ro" -e LC_UPLOADS_DIR=/lc-uploads} --restart unless-stopped "$1" >/dev/null
 }
 healthy() {
   for i in $(seq 1 30); do
@@ -278,6 +282,10 @@ block = "\n".join(ind + l if l else l for l in [
     "}",
     "", "",
 ])
+if "client_max_body_size" not in text:
+    # nginx allows 1 MB uploads by default: videos uploaded in the chat were refused before reaching LibreChat
+    block = ind + "# remotion MCP: video uploads in the chat (LibreChat allows up to 512 MB)\n" + ind + "client_max_body_size 600m;\n\n" + block
+    print("nginx: client_max_body_size 600m əlavə edildi (video yükləmə)")
 text = text[: m.start()] + block + text[m.start():]
 with open(path, "r+", encoding="utf-8") as f:
     f.seek(0); f.write(text); f.truncate()

@@ -27,7 +27,11 @@ await new Promise((r) => web.listen(4795, '127.0.0.1', r));
 
 const env = { ...process.env, PORT: '3751', EGRESS_PORT: '3771', MCP_SHARED_SECRET: 'testsecret', DATA_DIR: D, PUBLIC_BASE_URL: 'http://127.0.0.1:3751', CLEANUP_DELAY_MS: '999999999',
   WEB_TEST_HOSTS: '127.0.0.1:4795', LITELLM_URL: 'http://127.0.0.1:4778', LITELLM_MEDIA_KEY: 'media-key', LITELLM_ADMIN_KEY: 'admin-key', OPENROUTER_API_KEY: 'or-key',
-  OPENROUTER_BASE_URL: 'http://127.0.0.1:4777', COST_MARKUP: '1.5', SOURCE_MINUTES_PER_DAY: '4', EDITS_PER_DAY: '50' };
+  OPENROUTER_BASE_URL: 'http://127.0.0.1:4777', COST_MARKUP: '1.5', SOURCE_MINUTES_PER_DAY: '4', EDITS_PER_DAY: '50', LC_UPLOADS_DIR: `${D}-lcup` };
+const LCU = 'abcdef0123456789abcdef01';
+fs.mkdirSync(`${D}-lcup/${LCU}`, { recursive: true });
+fs.copyFileSync(`${SRC}/voice.mp3`, `${D}-lcup/${LCU}/3f2a1b4c-1111-2222-3333-444455556666__3f2a1b4c-1111-2222-3333-444455556666-old song.mp3`);
+fs.mkdirSync(`${D}-lcup/someoneelse`, { recursive: true });
 for (const k of ['HTTP_PROXY', 'HTTPS_PROXY', 'http_proxy', 'https_proxy']) delete env[k];
 let log = '';
 const srv = spawn(process.execPath, ['server.js'], { env, stdio: ['ignore', 'pipe', 'pipe'] });
@@ -151,6 +155,19 @@ ok('YouTube thumbnail 1280x720 jpg from a video frame with text');
 r = await call('load_video', { url: 'http://127.0.0.1:4795/long.mp4' });
 assert.match(r.error || (await wait(r)).result.error, /min of loading is left|Daily limit/);
 ok('daily limit of loaded minutes');
+
+const u2 = new Client({ name: 't2', version: '1' });
+await u2.connect(new StreamableHTTPClientTransport(new URL('http://127.0.0.1:3751/mcp'), { requestInit: { headers: { 'x-api-key': 'testsecret', 'x-user-id': LCU } } }));
+execFileSync('ffmpeg', ['-v', 'error', '-y', '-f', 'lavfi', '-i', 'testsrc2=s=640x360:r=25:d=3', '-f', 'lavfi', '-i', 'sine=d=3', '-shortest', '-pix_fmt', 'yuv420p', `${D}-lcup/${LCU}/9a8b7c6d-1111-2222-3333-444455556666__9a8b7c6d-1111-2222-3333-444455556666-my clip.mp4`]);
+const ucall = async (name, args) => { const x = await u2.callTool({ name, arguments: args }); const tx = x.content[0].text; return x.isError ? { error: tx } : JSON.parse(tx); };
+let up = await ucall('my_uploads', {});
+assert.deepEqual(up.files.map((f) => f.name), ['my clip.mp4', 'old song.mp3'], JSON.stringify(up));
+up = await ucall('my_uploads', { name: 'my clip.mp4' });
+assert.ok(up.ok && up.seconds > 2.5 && up.size === '640x360', JSON.stringify(up));
+assert.equal(fs.statSync(`${D}/users/${up.url.split('/files/')[1]}`).size, fs.statSync(`${D}-lcup/${LCU}/9a8b7c6d-1111-2222-3333-444455556666__9a8b7c6d-1111-2222-3333-444455556666-my clip.mp4`).size);
+assert.ok((await ucall('my_uploads', { name: '../someoneelse' })).error);
+assert.equal((await call('my_uploads', {})).error ? 'refused' : 'listed', 'refused', 'a non-LibreChat id cannot list uploads');
+ok("chat uploads: listed newest first with their real names, copied into the chat as a usable link; other users' folders unreachable");
 
 console.log(`ALL ${n} CLIP CHECKS PASSED`);
 process.exit(0);
