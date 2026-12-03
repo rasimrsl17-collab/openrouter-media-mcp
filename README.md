@@ -19,5 +19,5 @@ saved on the server, searches cached 24 h; `PIX_SET=1 bash deploy/install-remoti
 `social_connect_account`, `social_post`, `social_post_status`.
 
 Limits (env): `EDIT_MAX_SECONDS` 600, `EDIT_MAX_SCENES` 200, `EDITS_PER_DAY` 30, `EDIT_PARALLEL` 1,
-`MAX_CLIP_SECONDS` 30 (and each video model's own limit), `POSTS_PER_DAY` 10, `DIRECT_USD_PER_DAY` 30,
+`MAX_CLIP_SECONDS` 30 (and each video model's own limit), `POSTS_PER_DAY` 10,
 `DIRECT_USD_PER_USER_DAY` 10, `RETENTION_DAYS` 14.

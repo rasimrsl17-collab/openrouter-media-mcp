@@ -15,7 +15,6 @@ const env = (k, d) => (process.env[k] ?? '').trim() || d;
 const URL_ = env('LITELLM_URL', '').replace(/\/+$/, '');
 const ADMIN_KEY = env('LITELLM_ADMIN_KEY', env('LITELLM_CUSTOMER_KEY', ''));
 export const MARKUP = Number(env('COST_MARKUP', '1')) || 1;
-const DIRECT_PER_DAY = Number(env('DIRECT_USD_PER_DAY', '30')); // all users together
 const DIRECT_PER_USER_DAY = Number(env('DIRECT_USD_PER_USER_DAY', '10')); // one user
 export const enabled = Boolean(URL_ && ADMIN_KEY) && env('BUDGET_DISABLED', '') !== 'true';
 
@@ -85,9 +84,6 @@ export async function available(uid) {
 /** Reserve an estimated cost for a paid call. Returns release(). The hold is taken before the balance is
  * read, so parallel calls of one user cannot all pass the same check. */
 export async function hold(uid, usd, { direct = false } = {}) {
-  if (direct && DIRECT_PER_DAY > 0 && (led.days[today()] || 0) + usd > DIRECT_PER_DAY) {
-    throw new CreditError('The media service reached its daily safety limit. Try again tomorrow.');
-  }
   if (direct && DIRECT_PER_USER_DAY > 0 && (led.userDays[today()]?.[uid] || 0) + usd > DIRECT_PER_USER_DAY) {
     throw new CreditError(`Daily media limit for this account reached ($${DIRECT_PER_USER_DAY}). Try again tomorrow.`);
   }
@@ -119,7 +115,6 @@ export function charge(uid, usd, { direct = false } = {}) {
   if (direct || usd < 0) {
     // refunds count back (a refunded video does not use up the daily limits)
     const d = today();
-    led.days = { [d]: Math.max(0, r6((led.days[d] || 0) + usd)) };
     const ud = led.userDays[d] || {};
     ud[uid] = Math.max(0, r6((ud[uid] || 0) + usd));
     led.userDays = { [d]: ud };
