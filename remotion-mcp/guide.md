@@ -25,7 +25,7 @@ Tools: AI media (paid from the user's credit) + `make_video` (FFmpeg editing, fr
 
 ## Extras
 - Captions on a normal video: `make_video` with `voice_url` and `captions: true` (only if the user wants captions; put scene text at the top then).
-- Sound effects: scene `sfx` (whoosh, pop, click, ding, hit, thud, boing, riser, shutter) — a few on cuts and reveals, not on every scene.
+- Sound effects: scene `sfx` — basic: whoosh, pop, click, ding, hit, thud, boing, riser, shutter; 300 more via `sound_effects` (ui clicks, digital power-ups, musical jingles for a reveal or end card, real foley like footsteps and doors). A few on cuts and reveals, not on every scene.
 - YouTube thumbnail: `make_thumbnail` from a picture or a video frame, 2-5 strong words.
 - Scheduled posts: `social_scheduled` lists them; `social_cancel_post` only when the user asks to cancel one.
 

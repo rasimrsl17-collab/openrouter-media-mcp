@@ -26,7 +26,20 @@ export class EditError extends Error {}
 
 // sound effects in ./sfx (CC0 / made with ffmpeg): played at the start of a scene (riser: ends with the scene)
 const SFX_DIR = process.env.SFX_DIR || path.join(path.dirname(new URL(import.meta.url).pathname), 'sfx');
-export const SFX = ['whoosh', 'pop', 'click', 'ding', 'hit', 'thud', 'boing', 'riser', 'shutter'];
+/** name -> file: "whoosh" (sfx/whoosh.ogg) and "ui/click1" (sfx/ui/click1.ogg) — every .ogg found at start. */
+export const SFX_FILES = (() => {
+  const out = {};
+  try {
+    for (const e of fs.readdirSync(SFX_DIR, { withFileTypes: true })) {
+      if (e.isFile() && e.name.endsWith('.ogg')) out[e.name.slice(0, -4)] = path.join(SFX_DIR, e.name);
+      else if (e.isDirectory())
+        for (const f of fs.readdirSync(path.join(SFX_DIR, e.name)).sort())
+          if (f.endsWith('.ogg')) out[`${e.name}/${f.slice(0, -4)}`] = path.join(SFX_DIR, e.name, f);
+    }
+  } catch {}
+  return out;
+})();
+export const SFX = Object.keys(SFX_FILES);
 
 /** Duration (s), size and audio presence of a local media file. */
 export async function probe(file) {
@@ -178,9 +191,9 @@ export async function makeVideo({ scenes, format = '9:16', fade = true, music, m
       }
       if (!hasAudio) args.push('-f', 'lavfi', '-t', String(seconds), '-i', 'anullsrc=r=48000:cl=stereo');
       let sfxIdx = -1;
-      if (s.sfx && SFX.includes(s.sfx)) {
+      if (s.sfx && SFX_FILES[s.sfx]) {
         sfxIdx = hasAudio ? 1 : 2;
-        args.push('-i', path.join(SFX_DIR, `${s.sfx}.ogg`));
+        args.push('-i', SFX_FILES[s.sfx]);
       }
 
       const v = [];

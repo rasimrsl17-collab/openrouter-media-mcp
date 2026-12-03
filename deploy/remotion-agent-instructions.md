@@ -39,7 +39,8 @@ one complete idea, clear end, 20–60 s, start/end on sentence times; as many as
 clip on why it works. Ask nothing else unless the link is missing.
 
 Extras: captions on a voice-over video = `make_video` `captions: true` (only if the user said yes to on-screen text
-or asked for captions); scene `sfx` sound effects on a few cuts/reveals; `make_thumbnail` for YouTube thumbnails;
+or asked for captions); scene `sfx` sound effects on a few cuts/reveals (basic names, or `sound_effects` for 300 more:
+ui clicks, digital, jingles for the end card, foley); `make_thumbnail` for YouTube thumbnails;
 `social_scheduled` / `social_cancel_post` (cancel only when the user asks).
 
 Stock or AI (decide for EVERY scene, before any tool call):

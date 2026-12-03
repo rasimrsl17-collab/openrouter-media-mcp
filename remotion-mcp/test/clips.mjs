@@ -144,7 +144,15 @@ const volOf = (url) => { const o = execFileSync('sh', ['-c', `ffmpeg -i '${local
 assert.ok(volOf(fx.result.url) > volOf(quiet.result.url) + 20, `${volOf(fx.result.url)} vs ${volOf(quiet.result.url)}`);
 r = await call('make_video', { scenes: [{ color: '#101010', seconds: 2, sfx: 'explosion' }] });
 assert.ok(r.error, 'unknown sound effect refused');
-ok('sound effects on scenes (whoosh, riser); unknown name refused');
+const cats = await call('sound_effects', {});
+assert.deepEqual(cats.categories.map((c) => c.category), ['basic', 'ui', 'digital', 'jingle', 'rpg', 'casino']);
+assert.ok(cats.categories.every((c) => c.count > 5), JSON.stringify(cats));
+const jn = (await call('sound_effects', { category: 'jingle' })).names;
+assert.ok(jn.includes('jingle/nes03') && jn.length >= 80);
+const kfx = await wait(await call('make_video', { scenes: [{ color: '#101010', seconds: 2, sfx: 'ui/click1' }, { color: '#202020', seconds: 2.5, sfx: 'jingle/nes03' }] }));
+assert.equal(kfx.state, 'done', JSON.stringify(kfx));
+assert.ok(volOf(kfx.result.url) > volOf(quiet.result.url) + 20);
+ok('sound effects on scenes (whoosh, riser, Kenney ui/click1, jingle/nes03); 300+ effects in 6 groups; unknown name refused');
 
 const th = await call('make_thumbnail', { url: fx.result.url, at: 1, text: 'BU SƏHVİ ETMƏYİN!' });
 const tj = info(local(th.url)).streams[0];

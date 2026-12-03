@@ -17,7 +17,7 @@ import { CreditError, available, initBudget, pendingFor } from './budget.js';
 import * as media from './media.js';
 import { safeDownload } from './egress.js';
 import * as social from './social.js';
-import { EditError, FORMATS, SFX, cutClip, extendAudio, makeThumbnail, makeVideo, probe } from './editor.js';
+import { EditError, FORMATS, SFX, SFX_FILES, cutClip, extendAudio, makeThumbnail, makeVideo, probe } from './editor.js';
 import { WebError, importMedia, readWebsite } from './web.js';
 import * as stock from './stock.js';
 import * as clips from './clips.js';
@@ -333,7 +333,8 @@ const scene = z.object({
   text_position: z.enum(['top', 'center', 'bottom']).default('bottom'),
   zoom: z.boolean().default(true).describe('pictures: slow camera move'),
   keep_audio: z.boolean().default(true).describe('videos: keep the clip\'s own sound'),
-  sfx: z.enum(SFX).optional().describe('sound effect at the start of the scene (riser: builds up to the end of it); use few, on cuts and reveals'),
+  sfx: z.string().max(40).optional()
+    .describe('sound effect at the start of the scene: whoosh, pop, click, ding, hit, thud, boing, riser (builds up to the end of the scene), shutter, or a name from sound_effects (e.g. ui/click1, jingle/nes03); use few, on cuts and reveals'),
 });
 
 const tools = {
@@ -366,6 +367,7 @@ const tools = {
       const scenes = [];
       let total = 0;
       for (const [i, s] of a.scenes.entries()) {
+        if (s.sfx && !SFX_FILES[s.sfx]) throw new UserError(`scene ${i + 1}: no sound effect "${s.sfx}". Use a name from sound_effects.`);
         const sc = { ...s };
         if (s.url) {
           sc.file = mine(uid, s.url, `scene ${i + 1}`);
@@ -541,6 +543,26 @@ const tools = {
       job.files = [source, music].filter(Boolean);
       job.onFail = () => take(uid, 'edit', -parts.length);
       return waitFor(job, a.wait_seconds, signal);
+    },
+  },
+
+  sound_effects: {
+    description:
+      'Sound effects for make_video scenes (`sfx`), free. Without category: the groups. With category: the names in it. ' +
+      'Basic ones need no lookup: whoosh, pop, click, ding, hit, thud, boing, riser, shutter.',
+    schema: z.object({ category: z.enum(['basic', 'ui', 'digital', 'jingle', 'rpg', 'casino']).optional() }),
+    run: async (a) => {
+      const groups = {
+        basic: 'transitions and accents: whoosh, pop, click, ding, hit, thud, boing, riser (build-up), shutter',
+        ui: 'interface sounds: clicks, switches, rollovers (apps, phones, websites)',
+        digital: 'tech / game sounds: power-ups, lasers, zaps, rising and falling tones',
+        jingle: 'short musical stings (1-3 s) for a reveal, success or the end card: hit, nes (8-bit), pizza, sax, steel',
+        rpg: 'real-life foley: footsteps, doors, books, cloth, metal, knife, coins',
+        casino: 'cards, chips, dice',
+      };
+      const names = (c) => SFX.filter((n) => (c === 'basic' ? !n.includes('/') : n.startsWith(`${c}/`)));
+      if (!a.category) return { categories: Object.entries(groups).map(([k, v]) => ({ category: k, what: v, count: names(k).length })) };
+      return { category: a.category, what: groups[a.category], names: names(a.category) };
     },
   },
 
