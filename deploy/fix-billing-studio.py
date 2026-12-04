@@ -103,6 +103,7 @@ def card(name, tag, items, badge="", hi=False):
 
 
 STRONG = '<strong class="text-white">%s</strong>'
+AIL = 'AI credit for %s'
 POP = ("★ MOST POPULAR", "bg-emerald-600 text-white")
 BEST = ("◆ BEST VALUE", "bg-white text-black")
 FREE_TOOLS = ["Video editor: cut, join, resize", "Word-by-word captions", "Long video to short clips", "Stock photos and videos",
@@ -114,9 +115,9 @@ SECTION = f'''  <section id="studio" class="py-14 px-4 sm:px-6 lg:px-8 max-w-6xl
       <p class="mt-3 text-gray-300 max-w-2xl mx-auto">Editing, captions, clips, stock, sound effects and thumbnails are in every pack and do not use your AI credit. Only AI pictures, video, music and voice use credit.</p>
     </div>
     <div class="grid gap-6 md:grid-cols-3 items-stretch">
-{card("Starter", "$10", [li("About 10 short videos (30 s)"), li("Videos up to 1 minute, 720p"), li("Clips from videos up to 30 minutes"), li("10 edits, 20 stock searches and 20 sound effects a day"), li("No social posting", False)])}
-{card("Pro", "$30", [li("About 50 short videos, or about 17 made fully with AI"), li("Videos up to 5 minutes, 1080p"), li("Clips from 1-hour videos and podcasts"), li("30 edits, 90 stock searches and 90 sound effects a day"), li("Post to 10 social networks, with scheduling (10 a day)"), li(STRONG % "60% more tokens per dollar than Starter")], POP, True)}
-{card("Business", "$100", [li("About 200 short videos, or about 70 made fully with AI"), li("Videos up to 10 minutes, 1080p"), li("Clips from videos up to 90 minutes"), li("60 edits, 300 stock searches and 300 sound effects a day"), li("30 posts a day, with scheduling"), li("Priority queue: your videos are made first"), li(STRONG % "Twice the tokens per dollar of Starter")], BEST)}
+{card("Starter", "$10", [li("About 10 short videos (30 s)"), li(AIL % "~500 AI pictures, ~3 AI videos or ~35 songs"), li("Videos up to 1 minute, 720p"), li("Clips from videos up to 30 minutes"), li("10 edits, 20 stock searches and 20 sound effects a day"), li("No social posting", False)])}
+{card("Pro", "$30", [li("About 50 short videos, or about 17 made fully with AI"), li(AIL % "~2,400 AI pictures, ~17 AI videos or ~180 songs"), li("Videos up to 5 minutes, 1080p"), li("Clips from 1-hour videos and podcasts"), li("30 edits, 90 stock searches and 90 sound effects a day"), li("Post to 10 social networks, with scheduling (10 a day)"), li(STRONG % "60% more tokens per dollar than Starter")], POP, True)}
+{card("Business", "$100", [li("About 200 short videos, or about 70 made fully with AI"), li(AIL % "~10,000 AI pictures, ~70 AI videos or ~750 songs"), li("Videos up to 10 minutes, 1080p"), li("Clips from videos up to 90 minutes"), li("60 edits, 300 stock searches and 300 sound effects a day"), li("30 posts a day, with scheduling"), li("Priority queue: your videos are made first"), li(STRONG % "Twice the tokens per dollar of Starter")], BEST)}
     </div>
     <div class="mt-8 bg-velo-card border border-velo-border rounded-2xl p-6">
       <div class="flex flex-col sm:flex-row sm:items-baseline justify-between gap-2">
@@ -126,7 +127,7 @@ SECTION = f'''  <section id="studio" class="py-14 px-4 sm:px-6 lg:px-8 max-w-6xl
       <ul class="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-3 text-sm text-gray-200">{"".join(li(t) for t in FREE_TOOLS)}</ul>
       <p class="mt-4 text-xs text-gray-400">The Studio assistant's own messages use a little credit, like any chat. Turning speech into text for clips uses about 1% of the Starter credit per hour of video.</p>
     </div>
-    <p class="text-gray-400 text-sm mt-4">Video numbers are estimates for 30-second videos and depend on the quality you choose and how much of each video is made with AI.</p>
+    <p class="text-gray-400 text-sm mt-4">AI amounts are alternatives from one shared credit (pictures or videos or songs), for the cheapest quality. Video numbers are estimates for 30-second videos and depend on the quality you choose and how much of each video is made with AI.</p>
   </section>
 '''
 
@@ -200,6 +201,10 @@ AZ = [
     ("Studio: 5-minute 1080p videos and social posting", "Studio: 5 dəqiqəlik 1080p video və sosial paylaşım"),
     ("Studio: 10-minute videos and priority queue", "Studio: 10 dəqiqəlik video və prioritet növbə"),
     ("BEST VALUE", "ƏN SƏRFƏLİ"),
+    ("AI credit for ~500 AI pictures, ~3 AI videos or ~35 songs", "AI balansı: ~500 AI şəkil, ~3 AI video və ya ~35 mahnı"),
+    ("AI credit for ~2,400 AI pictures, ~17 AI videos or ~180 songs", "AI balansı: ~2,400 AI şəkil, ~17 AI video və ya ~180 mahnı"),
+    ("AI credit for ~10,000 AI pictures, ~70 AI videos or ~750 songs", "AI balansı: ~10,000 AI şəkil, ~70 AI video və ya ~750 mahnı"),
+    ("AI amounts are alternatives from one shared credit (pictures or videos or songs), for the cheapest quality. ", "AI rəqəmləri eyni balansdan alternativlərdir (şəkil, video və ya mahnı), ən ucuz keyfiyyət üçün. "),
 ]
 az_note = ""
 if "azerbaijani.py" in new and "What you can make with Studio in each pack" not in new["azerbaijani.py"]:
