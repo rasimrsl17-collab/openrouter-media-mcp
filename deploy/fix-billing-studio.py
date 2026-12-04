@@ -93,12 +93,11 @@ def li(t, yes=True):
     return f'<li class="flex items-start gap-2.5">{OK if yes else NO}<span{cls}>{t}</span></li>'
 
 
-def card(name, tag, items, badge="", hi=False):
+def card(name, items, badge="", hi=False):
     b = (f'<div class="absolute -top-3.5 left-1/2 -translate-x-1/2"><span class="inline-flex whitespace-nowrap px-3.5 py-1 rounded-full text-xs font-extrabold uppercase tracking-wider {badge[1]}">{badge[0]}</span></div>' if badge else "")
     box = "border-2 border-emerald-500 pro-card-glow" if hi else "bg-velo-card border border-velo-border"
     return (f'<div class="relative rounded-2xl p-6 {box}">{b}'
-            f'<div class="flex items-center justify-between{" pt-1" if badge else ""}"><h3 class="text-lg font-bold text-white uppercase tracking-wide">{name}</h3>'
-            f'<span class="text-xs font-mono text-gray-200 px-2.5 py-1 rounded-md bg-white/10">{tag}</span></div>'
+            f'<div class="{"pt-1" if badge else ""}"><h3 class="text-lg font-bold text-white uppercase tracking-wide">{name}</h3></div>'
             f'<ul class="mt-5 space-y-3 text-sm text-gray-200">{"".join(items)}</ul></div>')
 
 
@@ -115,9 +114,9 @@ SECTION = f'''  <section id="studio" class="py-14 px-4 sm:px-6 lg:px-8 max-w-6xl
       <p class="mt-3 text-gray-300 max-w-2xl mx-auto">Editing, captions, clips, stock, sound effects and thumbnails are in every pack and do not use your AI credit. Only AI pictures, video, music and voice use credit.</p>
     </div>
     <div class="grid gap-6 md:grid-cols-3 items-stretch">
-{card("Starter", "$10", [li("About 10 short videos (30 s)"), li(AIL % "~500 AI pictures, ~3 AI videos or ~35 songs"), li("Videos up to 1 minute, 720p"), li("Clips from videos up to 30 minutes"), li("10 edits, 20 stock searches and 20 sound effects a day"), li("No social posting", False)])}
-{card("Pro", "$30", [li("About 50 short videos, or about 17 made fully with AI"), li(AIL % "~2,400 AI pictures, ~17 AI videos or ~180 songs"), li("Videos up to 5 minutes, 1080p"), li("Clips from 1-hour videos and podcasts"), li("30 edits, 90 stock searches and 90 sound effects a day"), li("Post to 10 social networks, with scheduling (10 a day)"), li(STRONG % "60% more tokens per dollar than Starter")], POP, True)}
-{card("Business", "$100", [li("About 200 short videos, or about 70 made fully with AI"), li(AIL % "~10,000 AI pictures, ~70 AI videos or ~750 songs"), li("Videos up to 10 minutes, 1080p"), li("Clips from videos up to 90 minutes"), li("60 edits, 300 stock searches and 300 sound effects a day"), li("30 posts a day, with scheduling"), li("Priority queue: your videos are made first"), li(STRONG % "Twice the tokens per dollar of Starter")], BEST)}
+{card("Starter", [li("About 10 short videos (30 s)"), li(AIL % "~500 AI pictures, ~3 AI videos or ~35 songs"), li("Videos up to 1 minute, 720p"), li("Clips from videos up to 30 minutes"), li("10 edits, 20 stock searches and 20 sound effects a day"), li("No social posting", False)])}
+{card("Pro", [li("About 50 short videos, or about 17 made fully with AI"), li(AIL % "~2,400 AI pictures, ~17 AI videos or ~180 songs"), li("Videos up to 5 minutes, 1080p"), li("Clips from 1-hour videos and podcasts"), li("30 edits, 90 stock searches and 90 sound effects a day"), li("Post to 10 social networks, with scheduling (10 a day)"), li(STRONG % "60% more tokens per dollar than Starter")], POP, True)}
+{card("Business", [li("About 200 short videos, or about 70 made fully with AI"), li(AIL % "~10,000 AI pictures, ~70 AI videos or ~750 songs"), li("Videos up to 10 minutes, 1080p"), li("Clips from videos up to 90 minutes"), li("60 edits, 300 stock searches and 300 sound effects a day"), li("30 posts a day, with scheduling"), li("Priority queue: your videos are made first"), li(STRONG % "Twice the tokens per dollar of Starter")], BEST)}
     </div>
     <div class="mt-8 bg-velo-card border border-velo-border rounded-2xl p-6">
       <div class="flex flex-col sm:flex-row sm:items-baseline justify-between gap-2">
@@ -135,16 +134,15 @@ P = new["pricing.html"]
 PAGE = [
     ('<a href="#comparison" class="hover:text-white transition-colors">Comparison</a>',
      '<a href="#studio" class="hover:text-white transition-colors">Studio</a>\n      <a href="#comparison" class="hover:text-white transition-colors">Comparison</a>'),
-    ('<section id="comparison"', SECTION + '  <section id="comparison"'),
     ("★ MOST POPULAR</span></div>':'';",
      "★ MOST POPULAR</span></div>':p.best?'<div class=\"absolute -top-3.5 left-1/2 -translate-x-1/2\"><span class=\"inline-flex whitespace-nowrap px-3.5 py-1 rounded-full text-xs font-extrabold uppercase tracking-wider bg-white text-black\">◆ BEST VALUE</span></div>':'';"),
     ("cta:'Get Business',", "cta:'Get Business',best:true,"),
     ("'Credit valid for 12 months','One-time payment, no auto-renewal']},\n {key:'30'",
-     "'Studio: videos up to 1 minute','Credit valid for 12 months','One-time payment, no auto-renewal']},\n {key:'30'"),
+     "'Studio agent: videos up to 1 minute','Credit valid for 12 months','One-time payment, no auto-renewal']},\n {key:'30'"),
     ("'Credit valid for 12 months','One-time payment, no auto-renewal']},\n {key:'100'",
-     "'Studio: 5-minute 1080p videos and social posting','60% more tokens per dollar than Starter','Credit valid for 12 months','One-time payment, no auto-renewal']},\n {key:'100'"),
+     "'Studio agent: 5-minute 1080p videos and social posting','60% more tokens per dollar than Starter','Credit valid for 12 months','One-time payment, no auto-renewal']},\n {key:'100'"),
     ("'Credit valid for 12 months','One-time payment, no auto-renewal']}\n];",
-     "'Studio: 10-minute videos and priority queue','Twice the tokens per dollar of Starter','Credit valid for 12 months','One-time payment, no auto-renewal']}\n];"),
+     "'Studio agent: 10-minute videos and priority queue','Twice the tokens per dollar of Starter','Credit valid for 12 months','One-time payment, no auto-renewal']}\n];"),
 ]
 if 'id="studio"' not in P:
     for old, rep in PAGE:
@@ -152,6 +150,14 @@ if 'id="studio"' not in P:
         if n != 1:
             sys.exit(f"pricing.html: expected 1 of {old[:70]!r}, found {n}. Nothing changed.")
         P = P.replace(old, rep)
+    # the "Approximate messages per pack" section is replaced by the Studio section
+    a = P.find('<section id="cost-table"')
+    if a < 0 or P.count('<section id="cost-table"') != 1:
+        sys.exit("pricing.html: the cost-table section was not found exactly once. Nothing changed.")
+    a = P.rfind("\n", 0, a) + 1
+    b = P.find("</section>", a)
+    b = P.find("\n", b) + 1
+    P = P[:a] + SECTION + P[b:]
     new["pricing.html"] = P
 
 # ------------------------------------------------------------------ 3. old token numbers in the page data
@@ -197,9 +203,9 @@ AZ = [
      "Studio köməkçisinin öz mesajları, hər çat kimi, balansdan az istifadə edir. Klip üçün nitqi mətnə çevirmək hər saatlıq videoya Starter balansının təxminən 1%-ni işlədir."),
     ("Video numbers are estimates for 30-second videos and depend on the quality you choose and how much of each video is made with AI.",
      "Video rəqəmləri 30 saniyəlik videolar üçün təxminidir və seçdiyiniz keyfiyyətdən və videonun nə qədərinin AI ilə hazırlanmasından asılıdır."),
-    ("Studio: videos up to 1 minute", "Studio: 1 dəqiqəyə qədər video"),
-    ("Studio: 5-minute 1080p videos and social posting", "Studio: 5 dəqiqəlik 1080p video və sosial paylaşım"),
-    ("Studio: 10-minute videos and priority queue", "Studio: 10 dəqiqəlik video və prioritet növbə"),
+    ("Studio agent: videos up to 1 minute", "Studio agent: 1 dəqiqəyə qədər video"),
+    ("Studio agent: 5-minute 1080p videos and social posting", "Studio agent: 5 dəqiqəlik 1080p video və sosial paylaşım"),
+    ("Studio agent: 10-minute videos and priority queue", "Studio agent: 10 dəqiqəlik video və prioritet növbə"),
     ("BEST VALUE", "ƏN SƏRFƏLİ"),
     ("AI credit for ~500 AI pictures, ~3 AI videos or ~35 songs", "AI balansı: ~500 AI şəkil, ~3 AI video və ya ~35 mahnı"),
     ("AI credit for ~2,400 AI pictures, ~17 AI videos or ~180 songs", "AI balansı: ~2,400 AI şəkil, ~17 AI video və ya ~180 mahnı"),
