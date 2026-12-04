@@ -9,12 +9,13 @@ const TOPUP = env('TOPUP_URL', '');
 export const NAMES = { starter: 'Starter ($10)', pro: 'Pro ($30)', business: 'Business ($100)' };
 const ORDER = ['starter', 'pro', 'business'];
 
-// per day: edit (videos + clips), post, stock (searches), sfx (effects added), source (minutes of long video loaded)
+// per day: edit (videos + clips), stock (searches), sfx (effects added), source (minutes of long video loaded)
+// posts: posts_per_day on at most post_days_week days of a week (Mon-Sun), counted on the day the post goes out
 // per video: video_seconds (longest edited video), source_minutes (longest long video for clips)
 export const TIERS = {
-  starter: { edit: 10, post: 0, stock: 20, sfx: 20, source: 60, video_seconds: 60, source_minutes: 30, hd: false, schedule: false, priority: false },
-  pro: { edit: 30, post: 10, stock: 90, sfx: 90, source: 180, video_seconds: 300, source_minutes: 60, hd: true, schedule: true, priority: false },
-  business: { edit: 60, post: 30, stock: 300, sfx: 300, source: 360, video_seconds: 600, source_minutes: 90, hd: true, schedule: true, priority: true },
+  starter: { edit: 10, posts_per_day: 0, post_days_week: 0, stock: 20, sfx: 20, source: 60, video_seconds: 60, source_minutes: 30, hd: false, schedule: false, priority: false },
+  pro: { edit: 30, posts_per_day: 1, post_days_week: 3, stock: 90, sfx: 90, source: 180, video_seconds: 300, source_minutes: 60, hd: true, schedule: true, priority: false },
+  business: { edit: 60, posts_per_day: 3, post_days_week: 7, stock: 300, sfx: 300, source: 360, video_seconds: 600, source_minutes: 90, hd: true, schedule: true, priority: true },
 };
 
 export const enabled = () => Boolean(URL_ && KEY);

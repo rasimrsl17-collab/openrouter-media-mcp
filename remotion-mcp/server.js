@@ -128,6 +128,51 @@ function take(uid, kind, delta, limit = LIMITS[kind]) {
   return true;
 }
 
+// Posts by pack: a post (one social_post, to any number of the user's accounts) counts on the UTC day it goes out
+const POSTS = path.join(DATA_DIR, 'posts.json');
+const postLog = () => {
+  try {
+    return JSON.parse(fs.readFileSync(POSTS, 'utf8'));
+  } catch {
+    return {};
+  }
+};
+function savePostLog(l) {
+  const old = new Date(Date.now() - 21 * 86400_000).toISOString().slice(0, 10);
+  for (const u of Object.keys(l)) if (!(l[u] = l[u].filter((x) => x.day >= old)).length) delete l[u];
+  fs.writeFileSync(POSTS + '.tmp', JSON.stringify(l), { mode: 0o600 });
+  fs.renameSync(POSTS + '.tmp', POSTS);
+}
+/** Monday (YYYY-MM-DD) of the week of a UTC day. */
+const weekOf = (day) => {
+  const d = new Date(`${day}T00:00:00Z`);
+  d.setUTCDate(d.getUTCDate() - ((d.getUTCDay() + 6) % 7));
+  return d.toISOString().slice(0, 10);
+};
+/** Can the user post on `day`? null = yes, else the reason. */
+function postRoom(uid, T, day) {
+  const mine = postLog()[uid] || [];
+  if (mine.filter((x) => x.day === day).length >= T.posts_per_day)
+    return `There is already ${T.posts_per_day === 1 ? 'a post' : `${T.posts_per_day} posts`} on ${day} (this pack: ${T.posts_per_day} a day). Choose another day.`;
+  const days = new Set(mine.filter((x) => weekOf(x.day) === weekOf(day)).map((x) => x.day));
+  if (!days.has(day) && days.size >= T.post_days_week)
+    return `The week of ${day} already has posts on ${days.size} days (${[...days].sort().join(', ')}); this pack allows posts on ${T.post_days_week} days a week. Choose one of those days (if it has room) or the next week.`;
+  return null;
+}
+function logPost(uid, day, id) {
+  const l = postLog();
+  (l[uid] ||= []).push({ day, id: id || null });
+  savePostLog(l);
+}
+function unlogPost(uid, id) {
+  const l = postLog();
+  if (!l[uid]) return;
+  const i = l[uid].findIndex((x) => x.id === id);
+  if (i >= 0) l[uid].splice(i, 1);
+  savePostLog(l);
+}
+const postText = (t) => (t.post_days_week >= 7 ? `${t.posts_per_day} posts a day, every day` : `${t.posts_per_day} post a day on ${t.post_days_week} days a week`);
+
 /** The user's pack and its limits (tiers off: the env limits, no pack). */
 async function planOf(uid) {
   const tier = await tiers.tierOf(uid);
@@ -398,14 +443,17 @@ const tools = {
     run: async (a, uid) => {
       const P = await planOf(uid);
       const left = {};
-      for (const k of ['edit', 'post', 'stock', 'sfx', 'source']) if (Number.isFinite(P.lim(k))) left[k] = Math.max(0, leftToday(uid, k, P.lim(k)));
+      for (const k of ['edit', 'stock', 'sfx', 'source', ...(P.T ? [] : ['post'])]) if (Number.isFinite(P.lim(k))) left[k] = Math.max(0, leftToday(uid, k, P.lim(k)));
+      const today = new Date().toISOString().slice(0, 10);
+      const week = P.T ? [...new Set((postLog()[uid] || []).filter((x) => weekOf(x.day) === weekOf(today)).map((x) => x.day))].sort() : undefined;
       return {
         pack: P.tier ? tiers.NAMES[P.tier].replace(/ \(.*\)/, '') : 'all',
         left_today: left,
         longest_video_seconds: Math.min(MAX_SECONDS, P.T?.video_seconds ?? MAX_SECONDS),
         longest_long_video_minutes: Math.min(SOURCE_MAX_MINUTES, P.T?.source_minutes ?? SOURCE_MAX_MINUTES),
         hd_1080p: P.T ? P.T.hd : true,
-        social_posting: P.lim('post') > 0,
+        social_posting: P.T ? P.T.posts_per_day > 0 : LIMITS.post > 0,
+        ...(P.T?.posts_per_day ? { posts: postText(P.T), post_days_this_week: week } : {}),
         scheduled_posts: P.T ? P.T.schedule : true,
         priority_queue: Boolean(P.T?.priority),
       };
@@ -858,13 +906,23 @@ const tools = {
             const notMine = a.media_urls.filter((u) => !ownFile(uid, u));
             if (notMine.length) throw new UserError(`Only files made in this chat can be posted. Not found: ${notMine.join(', ')}`);
             const P = await planOf(uid);
-            if (P.lim('post') <= 0)
-              throw new UserError('Posting to social media is not in this pack.' + P.up((t) => `posting to ${social.PLATFORMS.length} social networks (${t.post} a day)`, (t) => t.post > 0));
-            if (a.scheduled_at && P.T && !P.T.schedule)
-              throw new UserError('Scheduling posts is not in this pack; post now instead (leave scheduled_at empty).' + P.up(() => 'scheduled posts', (t) => t.schedule));
+            if (P.T) {
+              if (!P.T.posts_per_day)
+                throw new UserError('Posting to social media is not in this pack.' +
+                  P.up((t) => `posting to ${social.PLATFORMS.length} social networks (${postText(t)})`, (t) => t.posts_per_day > 0));
+              if (a.scheduled_at && !P.T.schedule)
+                throw new UserError('Scheduling posts is not in this pack; post now instead (leave scheduled_at empty).' + P.up(() => 'scheduled posts', (t) => t.schedule));
+              const when = a.scheduled_at ? new Date(a.scheduled_at) : new Date();
+              const day = Number.isNaN(when.getTime()) ? new Date().toISOString().slice(0, 10) : when.toISOString().slice(0, 10);
+              const why = postRoom(uid, P.T, day);
+              if (why) throw new UserError(why + P.up((t) => postText(t), (t) => t.posts_per_day > P.T.posts_per_day || t.post_days_week > P.T.post_days_week));
+              if (!a.confirm_token) return social.post(userHash(uid), a);
+              const r = await social.post(userHash(uid), a);
+              logPost(uid, day, r.post_id);
+              return r;
+            }
             if (a.confirm_token) {
-              if (!take(uid, 'post', 0, P.lim('post')))
-                throw new UserError(`Daily limit of posts reached (${P.lim('post')}).` + P.up((t) => `${t.post} posts a day`, (t) => t.post > P.lim('post')));
+              if (!take(uid, 'post', 0)) throw new UserError(`Daily limit of posts reached (${LIMITS.post}).`);
               const r = await social.post(userHash(uid), a);
               take(uid, 'post', 1);
               return r;
@@ -885,7 +943,11 @@ const tools = {
         social_cancel_post: {
           description: 'Cancel one of the user\'s SCHEDULED posts. Only when the user asked to cancel that post (name it and its time first).',
           schema: z.object({ post_id: z.string() }),
-          run: async (a, uid) => social.cancelPost(userHash(uid), a.post_id.trim()),
+          run: async (a, uid) => {
+            const r = await social.cancelPost(userHash(uid), a.post_id.trim());
+            unlogPost(uid, a.post_id.trim()); // a cancelled post frees its day
+            return r;
+          },
         },
       }
     : {}),

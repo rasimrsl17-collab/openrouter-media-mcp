@@ -38,9 +38,6 @@ for need in ("main.py", "pricing.html"):
         sys.exit(f"{need} not found in {D}. Nothing changed.")
 new = dict(texts)
 
-if "def studio_tier(" in texts["main.py"] and 'id="studio"' in texts["pricing.html"]:
-    print("Already changed, nothing to do.")
-    sys.exit(0)
 
 # ------------------------------------------------------------------ 1. main.py endpoint
 src = new["main.py"]
@@ -93,16 +90,19 @@ def li(t, yes=True):
     return f'<li class="flex items-start gap-2.5">{OK if yes else NO}<span{cls}>{t}</span></li>'
 
 
-def card(name, items, badge="", hi=False):
+def card(name, items, ai, badge="", hi=False):
     b = (f'<div class="absolute -top-3.5 left-1/2 -translate-x-1/2"><span class="inline-flex whitespace-nowrap px-3.5 py-1 rounded-full text-xs font-extrabold uppercase tracking-wider {badge[1]}">{badge[0]}</span></div>' if badge else "")
     box = "border-2 border-emerald-500 pro-card-glow" if hi else "bg-velo-card border border-velo-border"
-    return (f'<div class="relative rounded-2xl p-6 {box}">{b}'
+    line = "border-emerald-500/30" if hi else "border-velo-border"
+    return (f'<div class="relative rounded-2xl p-6 flex flex-col {box}">{b}'
             f'<div class="{"pt-1" if badge else ""}"><h3 class="text-lg font-bold text-white uppercase tracking-wide">{name}</h3></div>'
-            f'<ul class="mt-5 space-y-3 text-sm text-gray-200">{"".join(items)}</ul></div>')
+            f'<ul class="mt-5 space-y-2.5 text-sm text-gray-200">{"".join(items)}</ul>'
+            f'<div class="mt-5 pt-4 border-t {line}"><p class="text-xs font-semibold uppercase tracking-wider text-emerald-300">{AI_HEAD}</p>'
+            f'<ul class="mt-3 space-y-2 text-sm text-gray-200">{"".join(li(x) for x in ai)}</ul></div></div>')
 
 
 STRONG = '<strong class="text-white">%s</strong>'
-AIL = 'AI credit for %s'
+AI_HEAD = "AI credit, enough for one of these"
 POP = ("★ MOST POPULAR", "bg-emerald-600 text-white")
 BEST = ("◆ BEST VALUE", "bg-white text-black")
 FREE_TOOLS = ["Video editor: cut, join, resize", "Word-by-word captions", "Long video to short clips", "Stock photos and videos",
@@ -114,9 +114,12 @@ SECTION = f'''  <section id="studio" class="py-14 px-4 sm:px-6 lg:px-8 max-w-6xl
       <p class="mt-3 text-gray-300 max-w-2xl mx-auto">Editing, captions, clips, stock, sound effects and thumbnails are in every pack and do not use your AI credit. Only AI pictures, video, music and voice use credit.</p>
     </div>
     <div class="grid gap-6 md:grid-cols-3 items-stretch">
-{card("Starter", [li("About 10 short videos (30 s)"), li(AIL % "~500 AI pictures, ~3 AI videos or ~35 songs"), li("Videos up to 1 minute, 720p"), li("Clips from videos up to 30 minutes"), li("10 edits, 20 stock searches and 20 sound effects a day"), li("No social posting", False)])}
-{card("Pro", [li("About 50 short videos, or about 17 made fully with AI"), li(AIL % "~2,400 AI pictures, ~17 AI videos or ~180 songs"), li("Videos up to 5 minutes, 1080p"), li("Clips from 1-hour videos and podcasts"), li("30 edits, 90 stock searches and 90 sound effects a day"), li("Post to 10 social networks, with scheduling (10 a day)"), li(STRONG % "60% more tokens per dollar than Starter")], POP, True)}
-{card("Business", [li("About 200 short videos, or about 70 made fully with AI"), li(AIL % "~10,000 AI pictures, ~70 AI videos or ~750 songs"), li("Videos up to 10 minutes, 1080p"), li("Clips from videos up to 90 minutes"), li("60 edits, 300 stock searches and 300 sound effects a day"), li("30 posts a day, with scheduling"), li("Priority queue: your videos are made first"), li(STRONG % "Twice the tokens per dollar of Starter")], BEST)}
+{card("Starter", [li("Videos up to 1 minute, 720p"), li("Clips from videos up to 30 minutes"), li("10 edits a day"), li("20 stock searches a day"), li("20 sound effects a day"), li("No social posting", False)],
+      ["~500 AI pictures", "~3 AI videos (30 s)", "~35 songs", "~10 short videos with stock and AI voice"])}
+{card("Pro", [li("Videos up to 5 minutes, 1080p"), li("Clips from 1-hour videos and podcasts"), li("30 edits a day"), li("90 stock searches a day"), li("90 sound effects a day"), li("Social posting: 1 post a day, 3 days a week"), li("Scheduled posts"), li(STRONG % "60% more tokens per dollar than Starter")],
+      ["~2,400 AI pictures", "~17 AI videos (30 s)", "~180 songs", "~50 short videos with stock and AI voice"], POP, True)}
+{card("Business", [li("Videos up to 10 minutes, 1080p"), li("Clips from videos up to 90 minutes"), li("60 edits a day"), li("300 stock searches a day"), li("300 sound effects a day"), li("Social posting: 3 posts a day, every day"), li("Scheduled posts"), li("Priority queue: your videos are made first"), li(STRONG % "Twice the tokens per dollar of Starter")],
+      ["~10,000 AI pictures", "~70 AI videos (30 s)", "~750 songs", "~200 short videos with stock and AI voice"], BEST)}
     </div>
     <div class="mt-8 bg-velo-card border border-velo-border rounded-2xl p-6">
       <div class="flex flex-col sm:flex-row sm:items-baseline justify-between gap-2">
@@ -126,39 +129,59 @@ SECTION = f'''  <section id="studio" class="py-14 px-4 sm:px-6 lg:px-8 max-w-6xl
       <ul class="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-3 text-sm text-gray-200">{"".join(li(t) for t in FREE_TOOLS)}</ul>
       <p class="mt-4 text-xs text-gray-400">The Studio assistant's own messages use a little credit, like any chat. Turning speech into text for clips uses about 1% of the Starter credit per hour of video.</p>
     </div>
-    <p class="text-gray-400 text-sm mt-4">AI amounts are alternatives from one shared credit (pictures or videos or songs), for the cheapest quality. Video numbers are estimates for 30-second videos and depend on the quality you choose and how much of each video is made with AI.</p>
+    <p class="text-gray-400 text-sm mt-4">AI amounts come from one shared credit: pictures, videos or songs, at the lowest quality. Videos are counted as 30 seconds long.</p>
   </section>
 '''
 
+
+def block_span(html, start_marker):
+    """(start of the line, end of the line holding its </section>) of the section that starts with start_marker, or None."""
+    if html.count(start_marker) != 1:
+        return None
+    a = html.rfind("\n", 0, html.find(start_marker)) + 1
+    b = html.find("\n", html.find("</section>", a)) + 1
+    return a, b
+
+
 P = new["pricing.html"]
-PAGE = [
-    ('<a href="#comparison" class="hover:text-white transition-colors">Comparison</a>',
-     '<a href="#studio" class="hover:text-white transition-colors">Studio</a>\n      <a href="#comparison" class="hover:text-white transition-colors">Comparison</a>'),
-    ("★ MOST POPULAR</span></div>':'';",
-     "★ MOST POPULAR</span></div>':p.best?'<div class=\"absolute -top-3.5 left-1/2 -translate-x-1/2\"><span class=\"inline-flex whitespace-nowrap px-3.5 py-1 rounded-full text-xs font-extrabold uppercase tracking-wider bg-white text-black\">◆ BEST VALUE</span></div>':'';"),
-    ("cta:'Get Business',", "cta:'Get Business',best:true,"),
-    ("'Credit valid for 12 months','One-time payment, no auto-renewal']},\n {key:'30'",
-     "'Studio agent: videos up to 1 minute','Credit valid for 12 months','One-time payment, no auto-renewal']},\n {key:'30'"),
-    ("'Credit valid for 12 months','One-time payment, no auto-renewal']},\n {key:'100'",
-     "'Studio agent: 5-minute 1080p videos and social posting','60% more tokens per dollar than Starter','Credit valid for 12 months','One-time payment, no auto-renewal']},\n {key:'100'"),
-    ("'Credit valid for 12 months','One-time payment, no auto-renewal']}\n];",
-     "'Studio agent: 10-minute videos and priority queue','Twice the tokens per dollar of Starter','Credit valid for 12 months','One-time payment, no auto-renewal']}\n];"),
-]
-if 'id="studio"' not in P:
-    for old, rep in PAGE:
-        n = P.count(old)
-        if n != 1:
-            sys.exit(f"pricing.html: expected 1 of {old[:70]!r}, found {n}. Nothing changed.")
-        P = P.replace(old, rep)
-    # the "Approximate messages per pack" section is replaced by the Studio section
-    a = P.find('<section id="cost-table"')
-    if a < 0 or P.count('<section id="cost-table"') != 1:
-        sys.exit("pricing.html: the cost-table section was not found exactly once. Nothing changed.")
-    a = P.rfind("\n", 0, a) + 1
-    b = P.find("</section>", a)
-    b = P.find("\n", b) + 1
-    P = P[:a] + SECTION + P[b:]
-    new["pricing.html"] = P
+NAV = '<a href="#comparison" class="hover:text-white transition-colors">Comparison</a>'
+if 'href="#studio"' not in P:
+    if P.count(NAV) != 1:
+        sys.exit("pricing.html: the Comparison menu link was not found. Nothing changed.")
+    P = P.replace(NAV, '<a href="#studio" class="hover:text-white transition-colors">Studio</a>\n      ' + NAV)
+if "p.best?" not in P:
+    old = "★ MOST POPULAR</span></div>':'';"
+    if P.count(old) != 1 or P.count("cta:'Get Business',") != 1:
+        sys.exit("pricing.html: the card badge code was not found. Nothing changed.")
+    P = P.replace(old, "★ MOST POPULAR</span></div>':p.best?'<div class=\"absolute -top-3.5 left-1/2 -translate-x-1/2\"><span class=\"inline-flex whitespace-nowrap px-3.5 py-1 rounded-full text-xs font-extrabold uppercase tracking-wider bg-white text-black\">◆ BEST VALUE</span></div>':'';")
+    P = P.replace("cta:'Get Business',", "cta:'Get Business',best:true,")
+
+# plan cards: one plain "Studio agent" line (older versions of this script wrote longer lines; they are replaced)
+for old in ("'Studio: videos up to 1 minute',", "'Studio agent: videos up to 1 minute',",
+            "'Studio: 5-minute 1080p videos and social posting','60% more tokens per dollar than Starter',",
+            "'Studio agent: 5-minute 1080p videos and social posting','60% more tokens per dollar than Starter',",
+            "'Studio: 10-minute videos and priority queue','Twice the tokens per dollar of Starter',",
+            "'Studio agent: 10-minute videos and priority queue','Twice the tokens per dollar of Starter',"):
+    P = P.replace(old, "'Studio agent',")
+if P.count("'Studio agent',") == 0:
+    for nxt in ("},\n {key:'30'", "},\n {key:'100'", "}\n];"):
+        old = "'Credit valid for 12 months','One-time payment, no auto-renewal']" + nxt
+        if P.count(old) != 1:
+            sys.exit(f"pricing.html: plan card list before {nxt.strip()!r} not found. Nothing changed.")
+        P = P.replace(old, "'Studio agent','Credit valid for 12 months','One-time payment, no auto-renewal']" + nxt)
+elif P.count("'Studio agent',") != 3:
+    sys.exit(f"pricing.html: expected 3 'Studio agent' card lines, found {P.count(chr(39) + 'Studio agent' + chr(39) + ',')}. Nothing changed.")
+
+# Studio section: replaces an older Studio section, else the "Approximate messages per pack" section
+span = block_span(P, '<section id="studio"')
+if span:
+    P = P[:span[0]] + SECTION + P[span[1]:]
+cost = block_span(P, '<section id="cost-table"')
+if cost:
+    P = P[:cost[0]] + ("" if span else SECTION) + P[cost[1]:]
+if not span and not cost:
+    sys.exit("pricing.html: neither the Studio section nor the cost-table section was found. Nothing changed.")
+new["pricing.html"] = P
 
 # ------------------------------------------------------------------ 3. old token numbers in the page data
 for f in list(new):
@@ -172,24 +195,29 @@ AZ = [
     ("What you can make with Studio in each pack", "Hər paketdə Studio ilə nə hazırlaya bilərsiniz"),
     ("Editing, captions, clips, stock, sound effects and thumbnails are in every pack and do not use your AI credit. Only AI pictures, video, music and voice use credit.",
      "Montaj, subtitr, klip, stok, səs effektləri və thumbnail hər paketə daxildir və AI balansınızdan istifadə etmir. Balansdan yalnız AI şəkil, video, musiqi və səs istifadə edir."),
-    ("About 10 short videos (30 s)", "Təxminən 10 qısa video (30 san)"),
     ("Videos up to 1 minute, 720p", "1 dəqiqəyə qədər video, 720p"),
-    ("Clips from videos up to 30 minutes", "30 dəqiqəyə qədər videodan klip"),
-    ("10 edits, 20 stock searches and 20 sound effects a day", "Gündə 10 montaj, 20 stok axtarışı və 20 səs effekti"),
-    ("No social posting", "Sosial paylaşım yoxdur"),
-    ("About 50 short videos, or about 17 made fully with AI", "Təxminən 50 qısa video və ya tam AI ilə təxminən 17 video"),
     ("Videos up to 5 minutes, 1080p", "5 dəqiqəyə qədər video, 1080p"),
-    ("Clips from 1-hour videos and podcasts", "1 saatlıq video və podkastlardan klip"),
-    ("30 edits, 90 stock searches and 90 sound effects a day", "Gündə 30 montaj, 90 stok axtarışı və 90 səs effekti"),
-    ("Post to 10 social networks, with scheduling (10 a day)", "10 sosial şəbəkədə paylaşım, planlama ilə (gündə 10)"),
-    ("60% more tokens per dollar than Starter", "Starter-dən hər dollara 60% çox token"),
-    ("About 200 short videos, or about 70 made fully with AI", "Təxminən 200 qısa video və ya tam AI ilə təxminən 70 video"),
     ("Videos up to 10 minutes, 1080p", "10 dəqiqəyə qədər video, 1080p"),
+    ("Clips from videos up to 30 minutes", "30 dəqiqəyə qədər videodan klip"),
+    ("Clips from 1-hour videos and podcasts", "1 saatlıq video və podkastlardan klip"),
     ("Clips from videos up to 90 minutes", "90 dəqiqəyə qədər videodan klip"),
-    ("60 edits, 300 stock searches and 300 sound effects a day", "Gündə 60 montaj, 300 stok axtarışı və 300 səs effekti"),
-    ("30 posts a day, with scheduling", "Gündə 30 paylaşım, planlama ilə"),
+    ("10 edits a day", "Gündə 10 montaj"), ("30 edits a day", "Gündə 30 montaj"), ("60 edits a day", "Gündə 60 montaj"),
+    ("20 stock searches a day", "Gündə 20 stok axtarışı"), ("90 stock searches a day", "Gündə 90 stok axtarışı"), ("300 stock searches a day", "Gündə 300 stok axtarışı"),
+    ("20 sound effects a day", "Gündə 20 səs effekti"), ("90 sound effects a day", "Gündə 90 səs effekti"), ("300 sound effects a day", "Gündə 300 səs effekti"),
+    ("No social posting", "Sosial paylaşım yoxdur"),
+    ("Social posting: 1 post a day, 3 days a week", "Sosial paylaşım: həftədə 3 gün, gündə 1 paylaşım"),
+    ("Social posting: 3 posts a day, every day", "Sosial paylaşım: hər gün 3 paylaşım"),
+    ("Scheduled posts", "Paylaşımı vaxta qoymaq"),
     ("Priority queue: your videos are made first", "Prioritet növbə: videolarınız birinci hazırlanır"),
+    ("60% more tokens per dollar than Starter", "Starter-dən hər dollara 60% çox token"),
     ("Twice the tokens per dollar of Starter", "Starter-dən hər dollara 2 dəfə çox token"),
+    ("AI credit, enough for one of these", "AI balansı, bunlardan birinə çatır"),
+    ("~500 AI pictures", "~500 AI şəkil"), ("~2,400 AI pictures", "~2,400 AI şəkil"), ("~10,000 AI pictures", "~10,000 AI şəkil"),
+    ("~3 AI videos (30 s)", "~3 AI video (30 san)"), ("~17 AI videos (30 s)", "~17 AI video (30 san)"), ("~70 AI videos (30 s)", "~70 AI video (30 san)"),
+    ("~35 songs", "~35 mahnı"), ("~180 songs", "~180 mahnı"), ("~750 songs", "~750 mahnı"),
+    ("~10 short videos with stock and AI voice", "~10 qısa video (stok + AI səs)"),
+    ("~50 short videos with stock and AI voice", "~50 qısa video (stok + AI səs)"),
+    ("~200 short videos with stock and AI voice", "~200 qısa video (stok + AI səs)"),
     ("Included in every pack, without using AI credit", "Hər paketə daxildir, AI balansından istifadə etmir"),
     ("Other platforms sell these as separate subscriptions", "Başqa platformalar bunları ayrıca abunə ilə satır"),
     ("Video editor: cut, join, resize", "Video redaktor: kəsmək, birləşdirmək, ölçü dəyişmək"),
@@ -198,22 +226,17 @@ AZ = [
     ("Stock photos and videos", "Stok şəkil və videolar"),
     ("312 sound effects", "312 səs effekti"),
     ("Thumbnail maker", "Thumbnail hazırlamaq"),
-    ("Social posting and scheduling (Pro and Business)", "Sosial paylaşım və planlama (Pro və Business)"),
+    ("Social posting and scheduling (Pro and Business)", "Sosial paylaşım və vaxta qoymaq (Pro və Business)"),
     ("The Studio assistant's own messages use a little credit, like any chat. Turning speech into text for clips uses about 1% of the Starter credit per hour of video.",
      "Studio köməkçisinin öz mesajları, hər çat kimi, balansdan az istifadə edir. Klip üçün nitqi mətnə çevirmək hər saatlıq videoya Starter balansının təxminən 1%-ni işlədir."),
-    ("Video numbers are estimates for 30-second videos and depend on the quality you choose and how much of each video is made with AI.",
-     "Video rəqəmləri 30 saniyəlik videolar üçün təxminidir və seçdiyiniz keyfiyyətdən və videonun nə qədərinin AI ilə hazırlanmasından asılıdır."),
-    ("Studio agent: videos up to 1 minute", "Studio agent: 1 dəqiqəyə qədər video"),
-    ("Studio agent: 5-minute 1080p videos and social posting", "Studio agent: 5 dəqiqəlik 1080p video və sosial paylaşım"),
-    ("Studio agent: 10-minute videos and priority queue", "Studio agent: 10 dəqiqəlik video və prioritet növbə"),
+    ("AI amounts come from one shared credit: pictures, videos or songs, at the lowest quality. Videos are counted as 30 seconds long.",
+     "AI rəqəmləri eyni balansdandır: şəkil, video və ya mahnı, ən aşağı keyfiyyətdə. Videolar 30 saniyəlik hesablanıb."),
+    ("Studio agent", "Studio agent"),
     ("BEST VALUE", "ƏN SƏRFƏLİ"),
-    ("AI credit for ~500 AI pictures, ~3 AI videos or ~35 songs", "AI balansı: ~500 AI şəkil, ~3 AI video və ya ~35 mahnı"),
-    ("AI credit for ~2,400 AI pictures, ~17 AI videos or ~180 songs", "AI balansı: ~2,400 AI şəkil, ~17 AI video və ya ~180 mahnı"),
-    ("AI credit for ~10,000 AI pictures, ~70 AI videos or ~750 songs", "AI balansı: ~10,000 AI şəkil, ~70 AI video və ya ~750 mahnı"),
-    ("AI amounts are alternatives from one shared credit (pictures or videos or songs), for the cheapest quality. ", "AI rəqəmləri eyni balansdan alternativlərdir (şəkil, video və ya mahnı), ən ucuz keyfiyyət üçün. "),
 ]
 az_note = ""
-if "azerbaijani.py" in new and "What you can make with Studio in each pack" not in new["azerbaijani.py"]:
+AZ = [(a, b) for a, b in AZ if "azerbaijani.py" in new and (f'"{a}"' not in new["azerbaijani.py"] and f"'{a}'" not in new["azerbaijani.py"])]
+if AZ:
     lines = new["azerbaijani.py"].split("\n")
     at = None
     for i, line in enumerate(lines):
@@ -243,6 +266,9 @@ if "azerbaijani.py" in new and "What you can make with Studio in each pack" not 
 
 # ------------------------------------------------------------------ write all, check, swap
 changed = [f for f in new if new[f] != texts[f]]
+if not changed:
+    print("Already up to date, nothing to do.")
+    sys.exit(0)
 for f in changed:
     p = os.path.join(D, f)
     open(p + ".new", "w", encoding="utf-8").write(new[f])
