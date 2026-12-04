@@ -14,6 +14,7 @@ import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
 import { CreditError, available, initBudget, pendingFor } from './budget.js';
+import * as tiers from './tiers.js';
 import * as media from './media.js';
 import { safeDownload } from './egress.js';
 import * as social from './social.js';
@@ -102,16 +103,16 @@ const LIMITS = {
   source: Number(env('SOURCE_MINUTES_PER_DAY', '180')), // minutes of long video loaded (transcribed) per user per day // free stock searches per user (Pixabay allows 100 a minute per key)
 };
 /** How much of a daily limit is left. */
-function leftToday(uid, kind) {
+function leftToday(uid, kind, limit = LIMITS[kind]) {
   let c = {};
   try {
     c = JSON.parse(fs.readFileSync(COUNTS, 'utf8'));
   } catch {}
   const n = c.day === new Date().toISOString().slice(0, 10) ? c.users?.[`${uid}\u0000${kind}`] || 0 : 0;
-  return LIMITS[kind] - n;
+  return limit - n;
 }
 /** Daily counters per user. delta 0: is there room today? 1: count one, -1: give one back. */
-function take(uid, kind, delta) {
+function take(uid, kind, delta, limit = LIMITS[kind]) {
   const day = new Date().toISOString().slice(0, 10);
   let c = {};
   try {
@@ -120,11 +121,23 @@ function take(uid, kind, delta) {
   if (c.day !== day) c = { day, users: {} };
   const key = `${uid}\u0000${kind}`;
   const n = c.users[key] || 0;
-  if (delta === 0) return n < LIMITS[kind];
+  if (delta === 0) return n < limit;
   c.users[key] = Math.max(0, n + delta);
   fs.writeFileSync(COUNTS + '.tmp', JSON.stringify(c), { mode: 0o600 });
   fs.renameSync(COUNTS + '.tmp', COUNTS);
   return true;
+}
+
+/** The user's pack and its limits (tiers off: the env limits, no pack). */
+async function planOf(uid) {
+  const tier = await tiers.tierOf(uid);
+  const T = tier ? tiers.TIERS[tier] : null;
+  return {
+    tier,
+    T,
+    lim: (k) => T?.[k] ?? LIMITS[k] ?? Infinity,
+    up: (what, test) => (tier ? tiers.upsell(tier, what, test) : ''),
+  };
 }
 
 // ---------------------------------------------------------------- jobs: edits (FFmpeg, queued) and AI media
@@ -156,13 +169,14 @@ function freeMb() {
 // job.work = estimated work units (output seconds x size factor); RATE learns real seconds per unit.
 let RATE = 0.35;
 const runningOf = (uid) => [...jobs.values()].filter((j) => j.uid === uid && j.state === 'running' && !j.media).length;
-const priority = (j, now) => [runningOf(j.uid), (j.work || 30) - (now - j.created) / 6000];
+// Business pack jobs go first (priority lane), then fair order inside each lane
+const priority = (j, now) => [j.prio ? 0 : 1, runningOf(j.uid), (j.work || 30) - (now - j.created) / 6000];
 function ordered() {
   const now = Date.now();
   return queue
     .filter((j) => j.state === 'queued')
     .map((j) => ({ j, p: priority(j, now) }))
-    .sort((a, b) => a.p[0] - b.p[0] || a.p[1] - b.p[1] || a.j.created - b.j.created)
+    .sort((a, b) => a.p[0] - b.p[0] || a.p[1] - b.p[1] || a.p[2] - b.p[2] || a.j.created - b.j.created)
     .map((x) => x.j);
 }
 function pump() {
@@ -208,8 +222,8 @@ function waitEstimate(job) {
   return { position: i + 1, start_in_seconds: start, done_in_seconds: start + Math.round((job.work || 30) * RATE) };
 }
 
-function startEdit(uid, label, task, work = 30) {
-  const job = { id: crypto.randomBytes(6).toString('hex'), uid, spec: { mode: label }, task, work, abort: new AbortController(), state: 'queued', created: Date.now(), progress: 0 };
+function startEdit(uid, label, task, work = 30, prio = false) {
+  const job = { id: crypto.randomBytes(6).toString('hex'), uid, spec: { mode: label }, task, work, prio, abort: new AbortController(), state: 'queued', created: Date.now(), progress: 0 };
   jobs.set(job.id, job);
   queue.push(job);
   pump();
@@ -378,6 +392,26 @@ const tools = {
     run: async () => GUIDE,
   },
 
+  my_plan: {
+    description: "The user's pack and what is left today (edits, posts, stock searches, sound effects, long-video minutes). Never show prices.",
+    schema: z.object({}),
+    run: async (a, uid) => {
+      const P = await planOf(uid);
+      const left = {};
+      for (const k of ['edit', 'post', 'stock', 'sfx', 'source']) if (Number.isFinite(P.lim(k))) left[k] = Math.max(0, leftToday(uid, k, P.lim(k)));
+      return {
+        pack: P.tier ? tiers.NAMES[P.tier].replace(/ \(.*\)/, '') : 'all',
+        left_today: left,
+        longest_video_seconds: Math.min(MAX_SECONDS, P.T?.video_seconds ?? MAX_SECONDS),
+        longest_long_video_minutes: Math.min(SOURCE_MAX_MINUTES, P.T?.source_minutes ?? SOURCE_MAX_MINUTES),
+        hd_1080p: P.T ? P.T.hd : true,
+        social_posting: P.lim('post') > 0,
+        scheduled_posts: P.T ? P.T.schedule : true,
+        priority_queue: Boolean(P.T?.priority),
+      };
+    },
+  },
+
   make_video: {
     description:
       'Edit a video with FFmpeg (fast, no AI cost): scenes in order (pictures, AI clips, plain colours) with text on screen, ' +
@@ -400,7 +434,19 @@ const tools = {
       wait_seconds: z.number().int().min(0).max(WAIT_MAX).default(WAIT_MAX),
     }),
     run: async (a, uid, signal) => {
-      if (!take(uid, 'edit', 0)) throw new UserError(`Daily limit of edited videos reached (${LIMITS.edit}).`);
+      const P = await planOf(uid);
+      if (!take(uid, 'edit', 0, P.lim('edit')))
+        throw new UserError(`Daily limit of edited videos reached (${P.lim('edit')}).` + P.up((t) => `${t.edit} edited videos a day`, (t) => t.edit > P.lim('edit')));
+      let hdNote;
+      if (a.quality === '1080p' && P.T && !P.T.hd) {
+        a.quality = '720p';
+        hdNote = 'made in 720p: 1080p is not in this pack.' + P.up(() => '1080p', (t) => t.hd);
+      }
+      const nSfx = a.scenes.filter((s) => s.sfx).length;
+      if (nSfx && leftToday(uid, 'sfx', P.lim('sfx')) < nSfx)
+        throw new UserError(`Daily limit of sound effects reached (${P.lim('sfx')} a day, ${Math.max(0, leftToday(uid, 'sfx', P.lim('sfx')))} left). Use fewer or none.` +
+          P.up((t) => `${t.sfx} sound effects a day`, (t) => t.sfx > P.lim('sfx')));
+      const maxSeconds = Math.min(MAX_SECONDS, P.T?.video_seconds ?? MAX_SECONDS);
       const scenes = [];
       let total = 0;
       for (const [i, s] of a.scenes.entries()) {
@@ -418,12 +464,15 @@ const tools = {
         total += sc.seconds;
         scenes.push(sc);
       }
-      if (total > MAX_SECONDS) throw new UserError(`The video would be ${Math.round(total)} s; the longest is ${MAX_SECONDS} s.`);
+      if (total > maxSeconds)
+        throw new UserError(`The video would be ${Math.round(total)} s; the longest is ${maxSeconds} s.` +
+          P.up((t) => `videos up to ${t.video_seconds / 60} min`, (t) => t.video_seconds >= total));
       const music = a.music_url ? mine(uid, a.music_url, 'music_url') : null;
       const voice = a.voice_url ? mine(uid, a.voice_url, 'voice_url') : null;
       const out = path.join(mediaDir(uid), `edit-${Date.now()}-${crypto.randomBytes(3).toString('hex')}.mp4`);
-      take(uid, 'edit', 1);
       if (a.captions && !voice) throw new UserError('captions need voice_url (the captions are the voice-over words).');
+      take(uid, 'edit', 1);
+      if (nSfx) take(uid, 'sfx', nSfx);
       const job = startEdit(uid, 'edit', async (job) => {
         const work = path.join(DATA_DIR, 'tmp', `edit-${job.id}`); // same disk as the output
         let words;
@@ -449,10 +498,14 @@ const tools = {
           scenes, format: a.format, quality: a.quality, fade: a.fade, music, musicVolume: a.music_volume, voice, voiceStart: a.voice_start, words, out,
           work, signal: job.abort.signal, onProgress: (p) => (job.progress = p),
         });
-        return { ok: true, url: fileUrl(uid, r.file), seconds: r.seconds, size: `${r.width}x${r.height}`, ...(note ? { note } : {}) };
-      }, total * (a.quality === '1080p' ? 1 : 0.55));
+        const notes = [note, hdNote].filter(Boolean).join(' ');
+        return { ok: true, url: fileUrl(uid, r.file), seconds: r.seconds, size: `${r.width}x${r.height}`, ...(notes ? { note: notes } : {}) };
+      }, total * (a.quality === '1080p' ? 1 : 0.55), Boolean(P.T?.priority));
       job.files = [...scenes.map((s) => s.file).filter(Boolean), music, voice].filter(Boolean);
-      job.onFail = () => take(uid, 'edit', -1);
+      job.onFail = () => {
+        take(uid, 'edit', -1);
+        if (nSfx) take(uid, 'sfx', -nSfx);
+      };
       return waitFor(job, a.wait_seconds, signal);
     },
   },
@@ -468,7 +521,11 @@ const tools = {
       wait_seconds: z.number().int().min(0).max(WAIT_MAX).default(WAIT_MAX),
     }),
     run: async (a, uid, signal) => {
-      if (leftToday(uid, 'source') <= 0) throw new UserError(`Daily limit of loaded video minutes reached (${LIMITS.source} min).`);
+      const P = await planOf(uid);
+      const maxMinutes = Math.min(SOURCE_MAX_MINUTES, P.T?.source_minutes ?? SOURCE_MAX_MINUTES);
+      if (leftToday(uid, 'source', P.lim('source')) <= 0)
+        throw new UserError(`Daily limit of loaded video minutes reached (${P.lim('source')} min).` +
+          P.up((t) => `${t.source} min a day`, (t) => t.source > P.lim('source')));
       const busy = [...jobs.values()].filter((j) => j.spec.mode === 'load_video' && j.state === 'running').length;
       if (busy >= SOURCE_PARALLEL) throw new UserError('Other long videos are loading right now. Try again in a few minutes.');
       const dir = sourcesDir(uid);
@@ -494,8 +551,10 @@ const tools = {
           if (!info.seconds || !info.width) throw new clips.SourceError('That file is not a video.');
           if (!info.has_audio) throw new clips.SourceError('The video has no sound, so there is nothing to transcribe.');
           const minutes = Math.ceil(info.seconds / 60);
-          if (minutes > SOURCE_MAX_MINUTES) throw new clips.SourceError(`The video is ${minutes} min long; the longest is ${SOURCE_MAX_MINUTES} min.`);
-          const left = leftToday(uid, 'source');
+          if (minutes > maxMinutes)
+            throw new clips.SourceError(`The video is ${minutes} min long; the longest is ${maxMinutes} min.` +
+              P.up((t) => `long videos up to ${t.source_minutes} min`, (t) => t.source_minutes >= minutes));
+          const left = leftToday(uid, 'source', P.lim('source'));
           if (minutes > left) throw new clips.SourceError(`The video is ${minutes} min; today ${Math.max(0, left)} min of loading is left.`);
           take(uid, 'source', minutes);
           job.stage = 'transcribing';
@@ -567,7 +626,15 @@ const tools = {
         if (s.end - s.start < 3 || s.end - s.start > 180) throw new UserError(`clip ${i + 1}: a clip must be 3-180 s long.`);
         return { ...s, title: c.title };
       });
-      if (leftToday(uid, 'edit') < parts.length) throw new UserError(`Daily limit of edited videos reached (${LIMITS.edit}).`);
+      const P = await planOf(uid);
+      if (leftToday(uid, 'edit', P.lim('edit')) < parts.length)
+        throw new UserError(`Daily limit of edited videos reached (${P.lim('edit')} a day, ${Math.max(0, leftToday(uid, 'edit', P.lim('edit')))} left).` +
+          P.up((t) => `${t.edit} edited videos a day`, (t) => t.edit > P.lim('edit')));
+      let hdNote;
+      if (a.quality === '1080p' && P.T && !P.T.hd) {
+        a.quality = '720p';
+        hdNote = 'made in 720p: 1080p is not in this pack.' + P.up(() => '1080p', (t) => t.hd);
+      }
       const music = a.music_url ? mine(uid, a.music_url, 'music_url') : null;
       take(uid, 'edit', parts.length);
       const source = clips.videoPath(dir, m.id);
@@ -583,8 +650,8 @@ const tools = {
           job.progress = Math.round(((i + 1) / parts.length) * 100);
         }
         const sz = frameSize(a.format, a.quality);
-        return { ok: true, clips: out, size: `${sz.w}x${sz.h}` };
-      }, parts.reduce((s, c) => s + c.end - c.start, 0) * (a.quality === '1080p' ? 1.2 : 0.7));
+        return { ok: true, clips: out, size: `${sz.w}x${sz.h}`, ...(hdNote ? { note: hdNote } : {}) };
+      }, parts.reduce((s, c) => s + c.end - c.start, 0) * (a.quality === '1080p' ? 1.2 : 0.7), Boolean(P.T?.priority));
       job.files = [source, music].filter(Boolean);
       job.onFail = () => take(uid, 'edit', -parts.length);
       return waitFor(job, a.wait_seconds, signal);
@@ -790,8 +857,14 @@ const tools = {
           run: async (a, uid) => {
             const notMine = a.media_urls.filter((u) => !ownFile(uid, u));
             if (notMine.length) throw new UserError(`Only files made in this chat can be posted. Not found: ${notMine.join(', ')}`);
+            const P = await planOf(uid);
+            if (P.lim('post') <= 0)
+              throw new UserError('Posting to social media is not in this pack.' + P.up((t) => `posting to ${social.PLATFORMS.length} social networks (${t.post} a day)`, (t) => t.post > 0));
+            if (a.scheduled_at && P.T && !P.T.schedule)
+              throw new UserError('Scheduling posts is not in this pack; post now instead (leave scheduled_at empty).' + P.up(() => 'scheduled posts', (t) => t.schedule));
             if (a.confirm_token) {
-              if (!take(uid, 'post', 0)) throw new UserError(`Daily limit of posts reached (${LIMITS.post}).`);
+              if (!take(uid, 'post', 0, P.lim('post')))
+                throw new UserError(`Daily limit of posts reached (${P.lim('post')}).` + P.up((t) => `${t.post} posts a day`, (t) => t.post > P.lim('post')));
               const r = await social.post(userHash(uid), a);
               take(uid, 'post', 1);
               return r;
@@ -849,7 +922,10 @@ const tools = {
             page: z.number().int().min(1).max(10).default(1).describe('2, 3... for different results with the same words'),
           }),
           run: async (a, uid) => {
-            if (!take(uid, 'stock', 0)) throw new UserError(`Daily limit of stock searches reached (${LIMITS.stock}).`);
+            const P = await planOf(uid);
+            if (!take(uid, 'stock', 0, P.lim('stock')))
+              throw new UserError(`Daily limit of stock searches reached (${P.lim('stock')}). Use AI pictures/videos instead, or what is already made.` +
+                P.up((t) => `${t.stock} stock searches a day`, (t) => t.stock > P.lim('stock')));
             take(uid, 'stock', 1);
             const found = await stock.findStock(a, mediaDir(uid));
             if (!found.length) return { ok: false, results: [], hint: 'Nothing found: try other or fewer English words, or page 2.' };

@@ -129,6 +129,10 @@ umask 077
   echo "STOCK_SEARCHES_PER_DAY=$(pick STOCK_SEARCHES_PER_DAY '' 60)"
   echo "SMOKE_USER_ID=$SMOKE_ID"
   echo "POSTS_PER_DAY=$(pick POSTS_PER_DAY '' 10)"
+  # Studio limits by pack: the billing app says each user's pack (deploy/fix-billing-studio.py makes the key)
+  TIER_KEY="$(cat "${BILLING_DIR:-/root/billing}/.studio_tier_key" 2>/dev/null || pick BILLING_TIER_KEY '')"
+  echo "BILLING_TIER_KEY=$TIER_KEY"
+  echo "BILLING_TIER_URL=$([ -n "$TIER_KEY" ] && pick BILLING_TIER_URL '' "${PUBLIC%/remotion}/billing/internal/studio-tier")"
   echo "LITELLM_URL=$LITELLM_URL"
   echo "LITELLM_MEDIA_KEY=$MEDIA_KEY"
   echo "LITELLM_ADMIN_KEY=$ADMIN_KEY"
@@ -219,6 +223,16 @@ ffmpeg -hide_banner -loglevel error -y -f lavfi -i color=c=0x101830:s=540x960:r=
 ffprobe -v error -show_entries format=duration -of csv=p=0 $d/t.mp4' || { red "FFmpeg test videosu alınmadı (yuxarıdakı xətaya bax)"; rollback; exit 1; }
 docker exec "$NAME" rm -rf /tmp/selftest
 green "OK — FFmpeg serverdə video montaj edir"
+if grep -q '^BILLING_TIER_KEY=.\+' "$ENVF"; then
+  # the pack check must work from inside the container (otherwise everyone would get Starter limits)
+  T="$(docker exec "$NAME" node -e 'fetch(process.env.BILLING_TIER_URL+"?uid=__tier_check__",{headers:{"X-Studio-Key":process.env.BILLING_TIER_KEY}}).then(r=>r.text().then(t=>console.log(r.status,t))).catch(e=>console.log("ERR",e.message))' 2>&1)"
+  case "$T" in
+    200*tier*) green "OK — paket yoxlaması işləyir ($T)" ;;
+    *) red "Paket yoxlaması işləmir: $T"; red "billing yenilənib? (python3 deploy/fix-billing-studio.py, sonra docker compose up -d --build)"; rollback; exit 1 ;;
+  esac
+else
+  echo "Paket limitləri söndürülüb (billing açarı yoxdur): hamıya eyni limitlər."
+fi
 
 step "3/5 librechat.yaml"
 STUDIO_SECRET="$SECRET" python3 "$REPO/deploy/lcyaml.py" "$YAML" add-studio || { restore; exit 1; }
