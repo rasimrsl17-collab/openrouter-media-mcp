@@ -204,10 +204,16 @@ def _switch(current, path):
             + opts + "</select>" + auto)
 
 
+_HREFLANG = _lre.compile(r'<link\b[^>]*\bhreflang="[^"]*"[^>]*>\s*')
+
+
 def _inject(html, current, path):
     if 'id="lang-switch"' in html:
         return html
-    if "</head>" in html and 'hreflang="' not in html:
+    if current != "en":
+        html = _lre.sub(r'(<html\b[^>]*?\blang=")en(")', r"\g<1>%s\2" % current, html, count=1)
+    if "</head>" in html:
+        html = _HREFLANG.sub("", html)  # older lists (en/az/tr only) give way to the full one
         alt = "".join('<link rel="alternate" hreflang="%s" href="%s%s">' % (c, SITE, _href(c, path)) for c in ORDER)
         alt += '<link rel="alternate" hreflang="x-default" href="%s%s">' % (SITE, path)
         html = html.replace("</head>", alt + "</head>", 1)
@@ -254,9 +260,14 @@ EDITS = [
 def patch():
     p = os.path.join(D, "azerbaijani.py")
     src = open(p, encoding="utf-8").read()
-    if "more languages (added by add-languages.py)" in src:
-        print("azerbaijani.py: already patched")
-        return False
+    mark = "\n\n# ---- more languages (added by add-languages.py) ----"
+    if mark in src:  # patched before: only the language part at the end is renewed
+        runtime = RUNTIME.replace("__SITE__", json.dumps(ORIGIN))
+        new = src[:src.index(mark)].rstrip("\n") + "\n" + runtime
+        if new == src:
+            print("azerbaijani.py: up to date")
+            return False
+        return write_az(p, new)
     new = src
     for old, rep in EDITS:
         n = new.count(old)
@@ -270,6 +281,10 @@ def patch():
             sys.exit(f"azerbaijani.py: def {name} not found. Nothing changed.")
         new = new[:m.start()] + f"\n# {name}: replaced below (more languages)" + new[m.end():]
     new = new.rstrip("\n") + "\n" + RUNTIME.replace("__SITE__", json.dumps(ORIGIN))
+    return write_az(p, new)
+
+
+def write_az(p, new):
     tmp = p + ".new"
     open(tmp, "w", encoding="utf-8").write(new)
     try:
@@ -327,7 +342,7 @@ def get(url):
 
 
 def crawl():
-    seen, todo, pages = set(), ["/billing/landing", "/billing/pricing"], {}
+    seen, todo, pages = set(), ["/", "/billing/pricing"], {}  # "/" = the landing page for visitors
     while todo and len(pages) < 40:
         path = todo.pop(0)
         if path in seen:
