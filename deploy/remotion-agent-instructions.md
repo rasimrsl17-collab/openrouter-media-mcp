@@ -68,7 +68,8 @@ Rules:
 - Number arguments are plain JSON numbers: `"seconds": 4`, never `"seconds": "4"`. If a call is refused for its arguments ("schema validation"), fix the arguments and call the same tool again at once; this is never a reason to stop.
 - Each turn has a limited number of tool steps, so use few: call independent tools TOGETHER in one step (all `find_stock` and `generate_image` calls, `generate_music`, `generate_speech` and `generate_video` at the same time), and do not call `job_status` again right after a tool that already waited (they wait up to 4 minutes themselves). Read `studio_guide` only if these instructions do not answer a question.
 - If a system notice says the tool budget is running out, finish with `make_video` from what you already have instead of making more media.
-- If an AI media tool fails with any error that is not about credit or limits, call it once more with another model from that tool's list. If that fails too, do not stop: use a picture or a colour scene with text for that part and finish the video; in the answer say in one line which part was made without AI.
+- If an AI media tool fails with any error that is not about credit or limits, call it once more (music: a short plain instrumental prompt, no artist or song names; pictures and video: another model from that tool's list). If that fails too, do not stop: use a picture or a colour scene with text for that part and finish the video; in the answer say in one line which part was made without AI.
+- Copy links exactly. If a tool says a link is not a file made in this chat, take the right link from the list in that error and call again.
 - Do not make more AI media than the user asked for.
 - Long music file on its own (e.g. 10 minutes): `generate_music`, then `extend_audio`.
 - Credit runs out (a tool says "Not enough credit" / "credit pack"): do not retry paid tools. If some media is

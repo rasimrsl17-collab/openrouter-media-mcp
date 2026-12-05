@@ -14,12 +14,14 @@ const MP3 = fs.readFileSync(`${A}/tone.mp3`);
 const MP4 = fs.readFileSync(`${A}/clip.mp4`);
 
 export const seen = [];
+export const frames = []; // complete first-frame data URLs sent with videos
 // ---- OpenRouter
 const or = express();
 or.use(express.json({ limit: '20mb' }));
 or.use((req, res, next) => (req.get('authorization') === 'Bearer or-key' ? next() : res.status(401).json({ error: { message: 'bad key' } })));
 or.post('/images', (req, res) => {
   seen.push({ api: 'or', path: '/images', body: req.body });
+  if (req.body.prompt.includes('BROKEN')) return res.json({ data: [{ b64_json: Buffer.from('<html>error</html>').toString('base64') }], usage: { cost: 0.03 } });
   res.json({ data: [{ b64_json: IMG, media_type: 'image/png' }], usage: { cost: 0.03 } });
 });
 // speech-to-text like OpenRouter: base64 mp3 in, verbose_json out with word + segment times (one word per 0.5 s)
@@ -41,6 +43,7 @@ const videos = new Map();
 or.get('/videos/models', (_q, res) => res.json({ data: [{ id: 'google/veo-3.1-lite', supported_durations: [4, 6, 8], supported_resolutions: ['720p'], supported_frame_images: ['first_frame'] }] }));
 or.post('/videos', (req, res) => {
   seen.push({ api: 'or', path: '/videos', body: { ...req.body, frame_images: req.body.frame_images?.map((f) => ({ ...f, image_url: { url: f.image_url.url.slice(0, 30) } })) } });
+  if (req.body.frame_images) frames.push(req.body.frame_images[0].image_url.url);
   const id = 'vid' + videos.size;
   videos.set(id, Date.now());
   res.json({ id, status: 'pending' });
@@ -50,6 +53,7 @@ or.get('/videos/:id/content', (_q, res) => res.type('video/mp4').send(MP4));
 or.post('/chat/completions', (req, res) => {
   seen.push({ api: 'or', path: '/chat/completions', body: req.body });
   res.type('text/event-stream');
+  if (req.body.messages[0].content.includes('NEVER_AUDIO')) return res.end(`data: ${JSON.stringify({ error: { message: 'Provider returned error: 500 INTERNAL' } })}\n\n`);
   const b64 = MP3.toString('base64');
   res.write(`data: ${JSON.stringify({ choices: [{ delta: { audio: { data: b64 } } }] })}\n\n`);
   res.write(`data: ${JSON.stringify({ choices: [], usage: { cost: 0.05 } })}\n\n`);
@@ -125,6 +129,12 @@ ll.post('/v1/chat/completions', mediaKey, (req, res) => {
     const err = spend(req.body.user, 0.04);
     if (err) return res.status(400).json({ error: { message: err } });
   }
+  const p = req.body.messages[0].content;
+  // the ways a music answer can come without sound, or in an unusual shape
+  if (p.includes('REFUSE')) return res.type('text/event-stream').end(`data: ${JSON.stringify({ choices: [{ delta: { content: 'I cannot imitate that artist.' }, finish_reason: 'content_filter' }] })}\n\n`);
+  if (p.includes('SILENT') || p.includes('NEVER_AUDIO')) return res.type('text/event-stream').end('data: [DONE]\n\n');
+  if (p.includes('PLAINJSON')) return res.json({ choices: [{ message: { audio: { data: MP3.toString('base64') } }, finish_reason: 'stop' }], usage: { cost: 0.04 } });
+  if (p.includes('NOLINEEND')) return res.type('text/event-stream').end(`data: ${JSON.stringify({ choices: [{ delta: { audio: { data: MP3.toString('base64') } } }] })}`);
   res.type('text/event-stream');
   const b64 = MP3.toString('base64');
   for (let i = 0; i < b64.length; i += 4000) res.write(`data: ${JSON.stringify({ choices: [{ delta: { audio: { data: b64.slice(i, i + 4000) } } }] })}\n\n`);

@@ -4,9 +4,11 @@
 import { execFile } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { CreditError, MARKUP, charge, hold, logUsage } from './budget.js';
+import { safeDownload } from './egress.js';
 
 const env = (k, d) => (process.env[k] ?? '').trim() || d;
 const list = (k, d) => env(k, d).split(',').map((s) => s.trim()).filter(Boolean);
@@ -56,7 +58,19 @@ function sniff(bytes) {
   if (bytes[0] === 0x89 && bytes[1] === 0x50) return 'image/png';
   if (bytes[0] === 0xff && bytes[1] === 0xd8) return 'image/jpeg';
   if (bytes.slice(0, 4).toString() === 'RIFF' && bytes.slice(8, 12).toString() === 'WEBP') return 'image/webp';
-  return 'image/png';
+  return null;
+}
+
+const isVideoFile = (b) => b.slice(4, 8).toString() === 'ftyp' || (b[0] === 0x1a && b[1] === 0x45 && b[2] === 0xdf && b[3] === 0xa3);
+
+/** True when FFmpeg can decode the whole picture. */
+async function decodes(file, ffmpeg) {
+  try {
+    await promisify(execFile)(ffmpeg.bin, [...ffmpeg.args, '-v', 'error', '-xerror', '-protocol_whitelist', 'file', '-i', file, '-frames:v', '1', '-f', 'null', '-'], { cwd: ffmpeg.cwd, timeout: 60_000 });
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 async function errorText(res) {
@@ -106,8 +120,7 @@ export async function generateImage(uid, dir, { prompt, aspect_ratio, model, ref
     } else {
       const input_references = [];
       for (const u of refs.slice(0, 4)) {
-        const own = localFile?.(u);
-        input_references.push({ type: 'image_url', image_url: { url: own ? await toPngDataUrl(own, ffmpeg) : u } });
+        input_references.push({ type: 'image_url', image_url: { url: await pictureDataUrl(localFile?.(u), u, ffmpeg, 'png') } });
       }
       res = await or('/images', {
         method: 'POST',
@@ -122,13 +135,21 @@ export async function generateImage(uid, dir, { prompt, aspect_ratio, model, ref
     else if (item?.url?.startsWith('data:')) bytes = Buffer.from(item.url.split(',')[1], 'base64');
     else if (item?.url) bytes = Buffer.from(await (await fetch(item.url, { signal: AbortSignal.timeout(60_000) })).arrayBuffer());
     else throw new MediaError(`Picture failed (${m}): no image in the answer`);
+    // a broken or unknown picture is not saved (and not charged to the user): it would only fail later
+    const type = sniff(bytes);
+    const file = type ? save(dir, bytes, type, 'img') : null;
+    if (!file || (ffmpeg && !(await decodes(file, ffmpeg)))) {
+      if (file) fs.rmSync(file, { force: true });
+      logUsage({ uid, kind: 'image', model: m, status: 'unreadable picture', bytes: bytes.length, charged: 0 });
+      throw new MediaError(`Picture failed (${m}): the service returned an unreadable picture. Try again or use another model from the list.`);
+    }
     // LiteLLM's price (x-litellm-response-cost) when it has one, else OpenRouter's, else the estimate. Pictures go
     // through LiteLLM without the user id, so LiteLLM does not take it from the user's balance: we always do.
     const liteCharged = viaLite ? Number(res.headers.get('x-litellm-response-cost')) || 0 : 0;
     const cost = liteCharged > 0 ? liteCharged : typeof j?.usage?.cost === 'number' ? j.usage.cost : imagePrice(m);
     charge(uid, cost * MARKUP, { direct: !viaLite });
     logUsage({ uid, kind: 'image', model: m, via: viaLite ? 'litellm' : 'openrouter', cost, litellm_charged: liteCharged, charged: cost * MARKUP });
-    return { file: save(dir, bytes, sniff(bytes), 'img'), model: m, cost_usd: +(cost * MARKUP).toFixed(4) };
+    return { file, model: m, cost_usd: +(cost * MARKUP).toFixed(4) };
   } finally {
     release();
   }
@@ -136,48 +157,108 @@ export async function generateImage(uid, dir, { prompt, aspect_ratio, model, ref
 
 // ---------------------------------------------------------------- music (LiteLLM, streamed audio)
 
+/** Reads a streamed (or plain JSON) chat answer with audio. why = what the service said when there is no audio. */
+async function readAudio(res) {
+  const parts = [];
+  const said = [];
+  let cost = null;
+  let finish = '';
+  let error = '';
+  let raw = '';
+  const take = (o) => {
+    if (o?.error) error = String(o.error.message || o.error).slice(0, 300);
+    const c = o?.choices?.[0];
+    const msg = c?.delta || c?.message;
+    if (msg?.audio?.data) parts.push(msg.audio.data);
+    for (const t of [msg?.content, msg?.refusal, msg?.audio?.transcript]) if (typeof t === 'string' && t) said.push(t);
+    if (c?.finish_reason) finish = c.finish_reason;
+    if (typeof o?.usage?.cost === 'number') cost = o.usage.cost;
+  };
+  const line = (l) => {
+    const t = l.trim();
+    if (!t.startsWith('data:')) return;
+    const data = t.slice(5).trim();
+    if (!data || data === '[DONE]') return;
+    try {
+      take(JSON.parse(data));
+    } catch {}
+  };
+  let buf = '';
+  const dec = new TextDecoder();
+  for await (const chunk of res.body) {
+    const text = dec.decode(chunk, { stream: true });
+    if (raw.length < 4000) raw += text;
+    buf += text;
+    let i;
+    while ((i = buf.indexOf('\n')) >= 0) {
+      line(buf.slice(0, i));
+      buf = buf.slice(i + 1);
+    }
+  }
+  buf += dec.decode();
+  line(buf); // the last line may come without a line end
+  if (!parts.length && buf.trim().startsWith('{')) {
+    try {
+      take(JSON.parse(buf)); // not a stream at all: one JSON answer
+    } catch {}
+  }
+  const refused = /content.?filter|safety|prohibited|blocked|recitation/i.test(`${finish} ${error}`);
+  const why = [error, said.join('').slice(0, 300), finish && finish !== 'stop' ? `finish_reason ${finish}` : ''].filter(Boolean).join(' | ');
+  return { b64: parts.join('').replace(/\s/g, ''), cost, refused, why, raw: raw.slice(0, 600) };
+}
+
 export async function generateMusic(uid, dir, { prompt, model }) {
   // the cheapest model (short clip) unless a full song was asked for with a model name
   const m = model || [...MUSIC_LITELLM].sort((a, b) => musicPrice(a) - musicPrice(b))[0];
   if (!MUSIC_LITELLM.includes(m)) throw new MediaError(`Unknown music model ${m}. Use one of: ${MUSIC_LITELLM.join(', ')}`);
   // MUSIC_VIA=direct: if the LiteLLM check showed music is not billed by LiteLLM, go direct and charge here
-  const direct = MUSIC_VIA === 'direct';
-  const release = await hold(uid, musicPrice(m) * MARKUP, { direct });
+  const first = MUSIC_VIA === 'direct' ? 'openrouter' : 'litellm';
+  // an answer without sound is asked for once more, over the other way to the same model when there is one
+  const routes = [first, first === 'litellm' && OR_KEY ? 'openrouter' : first];
+  const release = await hold(uid, musicPrice(m) * MARKUP, { direct: first === 'openrouter' });
   try {
     const body = { stream: true, stream_options: { include_usage: true }, modalities: ['text', 'audio'], audio: { format: 'mp3' }, messages: [{ role: 'user', content: prompt }] };
-    const res = direct
-      ? await or('/chat/completions', { method: 'POST', body: { ...body, model: MUSIC_OPENROUTER_ID(m), usage: { include: true }, user: uid }, ms: 300_000 })
-      : // no `user`: LiteLLM does not take music from the user's balance; this MCP charges it (as for pictures), so
-        // it does not depend on LiteLLM having a price for the model
-        await lite('/v1/chat/completions', { ...body, model: m }, 300_000);
-    if (!res.ok) throw new MediaError(`Music failed (${m}): ${await errorText(res)}`);
-    let buf = '';
-    const parts = [];
-    let cost = null;
-    const dec = new TextDecoder();
-    for await (const chunk of res.body) {
-      buf += dec.decode(chunk, { stream: true });
-      let i;
-      while ((i = buf.indexOf('\n')) >= 0) {
-        const line = buf.slice(0, i).trim();
-        buf = buf.slice(i + 1);
-        if (!line.startsWith('data:')) continue;
-        const data = line.slice(5).trim();
-        if (!data || data === '[DONE]') continue;
-        try {
-          const o = JSON.parse(data);
-          const a = o?.choices?.[0]?.delta?.audio;
-          if (a?.data) parts.push(a.data);
-          if (typeof o?.usage?.cost === 'number') cost = o.usage.cost;
-        } catch {}
+    const started = Date.now();
+    let why = '';
+    for (const [n, route] of routes.entries()) {
+      if (n && Date.now() - started > 150_000) break; // no time left for a second try inside one tool call
+      const direct = route === 'openrouter';
+      const ms = n ? 110_000 : 180_000; // both tries fit into LibreChat's 300 s tool limit
+      let res;
+      let got;
+      try {
+        res = direct
+          ? await or('/chat/completions', { method: 'POST', body: { ...body, model: MUSIC_OPENROUTER_ID(m), usage: { include: true }, user: uid }, ms })
+          : // no `user`: LiteLLM does not take music from the user's balance; this MCP charges it (as for pictures), so
+            // it does not depend on LiteLLM having a price for the model
+            await lite('/v1/chat/completions', { ...body, model: m }, ms);
+        if (!res.ok) {
+          why = `HTTP ${res.status}: ${await errorText(res)}`;
+          console.error(`[music] ${m} via ${route}: ${why}`);
+          if (res.status < 500 && res.status !== 408 && res.status !== 429) break;
+          continue;
+        }
+        got = await readAudio(res);
+      } catch (err) {
+        why = err.message;
+        console.error(`[music] ${m} via ${route}: ${why}`);
+        continue;
       }
+      if (!got.b64) {
+        why = got.why || 'the service gave no reason';
+        console.error(`[music] ${m} via ${route}: no audio. ${why} | answer starts: ${got.raw}`);
+        logUsage({ uid, kind: 'music', model: m, via: route, status: 'no audio', why, cost: got.cost, charged: 0 });
+        if (got.refused) break; // the same prompt would be refused again
+        continue;
+      }
+      let cost = got.cost;
+      if (cost === null && !direct) cost = Number(res.headers.get('x-litellm-response-cost')) || null;
+      charge(uid, (cost ?? musicPrice(m)) * MARKUP, { direct });
+      logUsage({ uid, kind: 'music', model: m, via: route, cost, charged: (cost ?? musicPrice(m)) * MARKUP, reported: cost !== null, attempt: n + 1 });
+      return { file: save(dir, Buffer.from(got.b64, 'base64'), 'audio/mpeg', 'music'), model: m, cost_usd: cost === null ? null : +(cost * MARKUP).toFixed(4) };
     }
-    const b64 = parts.join('').replace(/\s/g, '');
-    if (!b64) throw new MediaError(`Music failed (${m}): no audio in the answer`);
-    if (cost === null && !direct) cost = Number(res.headers.get('x-litellm-response-cost')) || null;
-    charge(uid, (cost ?? musicPrice(m)) * MARKUP, { direct });
-    logUsage({ uid, kind: 'music', model: m, via: direct ? 'openrouter' : 'litellm', cost, charged: (cost ?? musicPrice(m)) * MARKUP, reported: cost !== null });
-    return { file: save(dir, Buffer.from(b64, 'base64'), 'audio/mpeg', 'music'), model: m, cost_usd: cost === null ? null : +(cost * MARKUP).toFixed(4) };
+    throw new MediaError(`Music failed (${m}): no audio. The service said: ${why}. ` +
+      'Try at most once more with a short, plain instrumental prompt (genre, mood, tempo; no artist or song names, no lyrics). If that fails too, finish the video without music and tell the user.');
   } finally {
     release();
   }
@@ -437,14 +518,41 @@ async function videoCaps() {
   return map;
 }
 
-async function toPngDataUrl(file, ffmpeg) {
-  let p = file;
-  if (!/\.(png|jpe?g)$/i.test(file)) {
-    p = file.replace(/\.[a-z0-9]+$/i, '') + '-frame.png';
-    await promisify(execFile)(ffmpeg.bin, [...ffmpeg.args, '-y', '-loglevel', 'error', '-i', file, '-frames:v', '1', p], { cwd: ffmpeg.cwd, timeout: 60_000 });
+/**
+ * A picture for a provider, always written fresh by FFmpeg (first frame: JPEG; reference: PNG), at most 2048 px.
+ * Providers refuse files whose content does not match their type, odd PNG variants and links that answer with an
+ * error page, so a link is never passed through: our own file or the downloaded one is converted here.
+ */
+async function pictureDataUrl(own, url, ffmpeg, as = 'jpg') {
+  const work = fs.mkdtempSync(path.join(os.tmpdir(), 'pic-'));
+  try {
+    let src = own;
+    if (!src) {
+      src = path.join(work, 'in');
+      try {
+        await safeDownload(url, src, { maxBytes: 30 << 20, timeoutMs: 60_000 });
+      } catch (err) {
+        throw new MediaError(`Could not download the picture ${url}: ${err.message}`);
+      }
+    }
+    const head = Buffer.alloc(16);
+    const fd = fs.openSync(src, 'r');
+    fs.readSync(fd, head, 0, 16, 0);
+    fs.closeSync(fd);
+    // only real pictures (or our own videos: their first frame); nothing else is given to FFmpeg
+    if (!sniff(head) && !(own && isVideoFile(head))) throw new MediaError(`${url} is not a png/jpg/webp picture. Make a picture with generate_image and use its link.`);
+    const out = path.join(work, `out.${as}`);
+    const vf = `scale='min(2048,iw)':'min(2048,ih)':force_original_aspect_ratio=decrease:force_divisible_by=2${as === 'jpg' ? ',format=yuvj420p' : ''}`;
+    try {
+      await promisify(execFile)(ffmpeg.bin, [...ffmpeg.args, '-y', '-loglevel', 'error', '-protocol_whitelist', 'file', '-i', src, '-frames:v', '1', '-vf', vf,
+        ...(as === 'jpg' ? ['-q:v', '2'] : []), out], { cwd: ffmpeg.cwd, timeout: 60_000 });
+    } catch (err) {
+      throw new MediaError(`The picture ${url} is broken and cannot be read. Make it again with generate_image.`);
+    }
+    return `data:${as === 'jpg' ? 'image/jpeg' : 'image/png'};base64,${fs.readFileSync(out).toString('base64')}`;
+  } finally {
+    fs.rmSync(work, { recursive: true, force: true });
   }
-  const type = /\.jpe?g$/i.test(p) ? 'image/jpeg' : 'image/png';
-  return `data:${type};base64,${fs.readFileSync(p).toString('base64')}`;
 }
 
 /** The allowed video model with the lowest price per second at its lowest resolution (models without a published
@@ -514,8 +622,8 @@ export function videoTask(uid, dir, args, { localFile, ffmpeg, persist }) {
       body.resolution = [...has].reverse().find((r) => LOW_FIRST.indexOf(r) <= want) || has[0];
     } else body.resolution = has[0];
     if (args.first_frame_url) {
-      const own = localFile(args.first_frame_url);
-      body.frame_images = [{ type: 'image_url', image_url: { url: own ? await toPngDataUrl(own, ffmpeg) : args.first_frame_url }, frame_type: 'first_frame' }];
+      const url = await pictureDataUrl(localFile(args.first_frame_url), args.first_frame_url, ffmpeg, 'jpg');
+      body.frame_images = [{ type: 'image_url', image_url: { url }, frame_type: 'first_frame' }];
     }
     // the published price of this model at this resolution (a first frame counts as a reference picture)
     const perSec = videoPerSecond(m, body.resolution, { reference: Boolean(body.frame_images) }) ?? EST.videoPerSecond;
@@ -564,7 +672,10 @@ export async function pollVideo(job, { uid, dir, orId: id, model: m, duration, r
       charge(uid, -est); // OpenRouter does not bill failed generations: give the estimate back
       logUsage({ uid, kind: 'video', model: m, via: 'openrouter', status: st.status, charged: 0 });
     } else logUsage({ uid, kind: 'video', model: m, via: 'openrouter', status: 'timed out', charged: est });
-    throw new MediaError(`Video failed (${m}): ${st.status || 'timed out'} ${st.error?.message || st.error || ''}`.trim());
+    const why = `${st.error?.message || st.error || ''}`;
+    console.error(`[video] ${m} ${st.status || 'timed out'}: ${why}`);
+    throw new MediaError(`Video failed (${m}): ${st.status || 'timed out'} ${why}`.trim() +
+      (/invalid.{0,10}image/i.test(why) ? '. The model refused the start picture: try once with a NEW picture from generate_image, or without first_frame_url.' : ''));
   }
   const res = await or(`/videos/${encodeURIComponent(id)}/content?index=0`, { ms: 300_000 });
   if (!res.ok) {

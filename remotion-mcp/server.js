@@ -79,14 +79,19 @@ const fileUrl = (uid, abs) =>
   `${PUBLIC}/files/${userHash(uid)}/${path.relative(userDir(uid), abs).split(path.sep).map(encodeURIComponent).join('/')}`;
 
 const mediaDir = (uid) => path.join(userDir(uid), 'media');
-/** Our own media link -> local file of this user (or null). */
+/** A link to this server's files (whether or not the file exists). */
+const isOurLink = (url) => String(url).startsWith(`${PUBLIC}/files/`);
+/**
+ * Our own media link -> local file of this user (or null). The file NAME decides, and it is looked up only in the
+ * caller's own folder: chat models often mistype the long folder part of a link when they copy it, and a name
+ * (time + random) that exists in the user's own folder can only mean that file.
+ */
 function localFile(uid, url) {
-  const prefix = `${PUBLIC}/files/${userHash(uid)}/media/`;
-  if (!String(url).startsWith(prefix)) return null;
-  const name = decodeURIComponent(String(url).slice(prefix.length));
-  if (!/^[A-Za-z0-9._-]+$/.test(name)) return null;
-  const p = path.join(mediaDir(uid), name);
-  return fs.existsSync(p) ? p : null;
+  if (!isOurLink(url)) return null;
+  const m = String(url).slice(PUBLIC.length).match(/^\/files\/[^?#]*?\/?media\/([A-Za-z0-9._-]+)(?:[?#].*)?$/);
+  if (!m) return null;
+  const p = path.join(mediaDir(uid), m[1]);
+  return fs.existsSync(p) && fs.statSync(p).isFile() ? p : null;
 }
 const ownFile = (uid, url) => Boolean(localFile(uid, url));
 
@@ -413,9 +418,21 @@ setInterval(() => {
 /** Checks that a link is this user's own file and returns its path. */
 function mine(uid, url, what) {
   const f = localFile(uid, url);
-  if (!f) throw new UserError(`${what}: ${url} is not a file made in this chat (use the links the tools returned).`);
+  if (!f) {
+    const dir = mediaDir(uid);
+    const latest = fs.readdirSync(dir)
+      .filter((n) => /\.(png|jpg|webp|mp3|wav|mp4)$/.test(n))
+      .map((n) => ({ n, t: fs.statSync(path.join(dir, n)).mtimeMs }))
+      .sort((a, b) => b.t - a.t)
+      .slice(0, 12)
+      .map((x) => fileUrl(uid, path.join(dir, x.n)));
+    throw new UserError(`${what}: ${url} is not a file made in this chat (use the links the tools returned).` +
+      (latest.length ? ` The newest files here (copy one exactly): ${latest.join(' ')}` : ' No file has been made yet.'));
+  }
   return f;
 }
+/** A link of ours must name an existing file: returns its correct form. Other links are returned unchanged. */
+const fixedLink = (uid, url, what) => (url && isOurLink(url) ? fileUrl(uid, mine(uid, url, what)) : url);
 
 const scene = z.object({
   url: z.string().url().optional().describe('picture or video link made in this chat; leave out for a plain colour'),
@@ -583,7 +600,7 @@ const tools = {
       } catch (err) {
         if (err instanceof UserError) throw err;
       }
-      const own = localFile(uid, a.url);
+      const own = isOurLink(a.url) ? mine(uid, a.url, 'url') : null;
       if (!own) clips.directUrl(a.url); // refuses video-site pages at once
       const id = clips.newId();
       const file = clips.videoPath(dir, id);
@@ -807,6 +824,7 @@ const tools = {
         .describe('Earlier picture links to keep the same character/product/style (uses a model that accepts references)'),
     }),
     run: async (a, uid) => {
+      if (a.reference_image_urls) a.reference_image_urls = a.reference_image_urls.map((u, i) => fixedLink(uid, u, `reference picture ${i + 1}`));
       const r = await media.generateImage(uid, mediaDir(uid), a, { localFile: (u) => localFile(uid, u), ffmpeg: FFMPEG });
       return { ok: true, url: fileUrl(uid, r.file) };
     },
@@ -858,6 +876,7 @@ const tools = {
     }),
     run: async (a, uid, signal) => {
       if (!media.VIDEO_MODELS.length) throw new UserError('Video is not set up on this server.');
+      a.first_frame_url = fixedLink(uid, a.first_frame_url, 'first_frame_url');
       await available(uid).then((left) => {
         if (left <= 0) throw new UserError('Not enough credit for a video.');
       });
@@ -905,6 +924,7 @@ const tools = {
           run: async (a, uid) => {
             const notMine = a.media_urls.filter((u) => !ownFile(uid, u));
             if (notMine.length) throw new UserError(`Only files made in this chat can be posted. Not found: ${notMine.join(', ')}`);
+            a.media_urls = a.media_urls.map((u) => fileUrl(uid, localFile(uid, u)));
             const P = await planOf(uid);
             if (P.T) {
               if (!P.T.posts_per_day)
@@ -1047,6 +1067,10 @@ const tools = {
       'from the user\'s site found with read_website. Returns a link usable as a make_video scene or reference picture. Free.',
     schema: z.object({ url: z.string().url() }),
     run: async (a, uid) => {
+      if (isOurLink(a.url)) { // already in this chat: nothing to download
+        const have = mine(uid, a.url, 'url');
+        return { ok: true, url: fileUrl(uid, have), ...(await probe(have).catch(() => ({}))) };
+      }
       if (!take(uid, 'web', 0)) throw new UserError(`Daily limit of web reads reached (${LIMITS.web}).`);
       take(uid, 'web', 1);
       const f = await importMedia(clips.directUrl(a.url), mediaDir(uid)); // Google Drive / Dropbox share links work too
@@ -1070,6 +1094,8 @@ const tools = {
       if (!/^https?:\/\//.test(a.url)) throw new UserError('url must be http(s)');
       // our own files are read directly; anything else is downloaded through the address filter first
       let file = localFile(uid, a.url);
+      // a wrong link of ours gets the list of real files instead of a download error
+      if (!file && isOurLink(a.url)) mine(uid, a.url, 'url');
       let tmp = null;
       if (!file) {
         tmp = path.join(os.tmpdir(), `probe-${crypto.randomBytes(6).toString('hex')}`);

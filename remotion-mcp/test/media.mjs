@@ -4,7 +4,7 @@ import { execFileSync, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
-import { start, customers, budgets, maxOf, updates, seen } from './mock.mjs';
+import { start, customers, budgets, maxOf, updates, seen, frames } from './mock.mjs';
 
 await start();
 customers.set('user-1', { spend: 0, max_budget: 2 });
@@ -132,7 +132,7 @@ assert.ok(['running', 'done'].includes(v.state), JSON.stringify(v));
 v = await wait(c, v);
 assert.equal(v.state, 'done', JSON.stringify(v));
 const vb = seen.findLast((x) => x.path === '/videos').body;
-assert.ok(vb.frame_images[0].image_url.url.startsWith('data:image/png;base64'));
+assert.ok(vb.frame_images[0].image_url.url.startsWith('data:image/jpeg;base64'));
 assert.equal(vb.duration, 4); // nearest supported to 5 (4 and 6 tie -> first)
 const clip = v.result.url;
 assert.equal(v.result.cost_usd, undefined); // the agent is not shown prices
@@ -230,6 +230,95 @@ assert.ok(info.streams.some((x) => x.codec_type === 'audio'));
 execFileSync('ffmpeg', ['-loglevel', 'error', '-y', '-ss', '1', '-i', f, '-frames:v', '1', '/tmp/rm-media-a.png']);
 execFileSync('ffmpeg', ['-loglevel', 'error', '-y', '-ss', '3', '-i', f, '-frames:v', '1', '/tmp/rm-media-b.png']);
 ok(`edited a video (FFmpeg) from a colour scene, the AI picture, clip, music and voice: ${info.format.duration}s with sound`);
+
+// ---- the errors seen in production
+await settle();
+customers.get('user-1').max_budget += 5; // the checks above used the test balance
+const probeData = (dataUrl) => {
+  const f = '/tmp/rm-frame-check';
+  fs.writeFileSync(f, Buffer.from(dataUrl.split(',')[1], 'base64'));
+  return execFileSync('ffprobe', ['-v', 'error', '-show_entries', 'stream=codec_name,pix_fmt', '-of', 'csv=p=0', f]).toString().trim();
+};
+// 1. "scene 3: ... is not a file made in this chat": the model dropped 2 characters of the folder part when copying
+const hash = pic.match(/files\/([0-9a-f]{24})\//)[1];
+const typo = (u) => u.replace(hash, hash.slice(0, 11) + hash.slice(13));
+assert.equal(typo(pic).match(/files\/([0-9a-f]+)\//)[1].length, 22);
+{
+  let t = J(await call(c, 'make_video', { scenes: [{ color: '#000000', seconds: 1 }, { url: pic, seconds: 1 }, { url: typo(clip) }], music_url: typo(music), voice_url: typo(voice), wait_seconds: 200 }));
+  t = await wait(c, t);
+  assert.equal(t.state, 'done', JSON.stringify(t));
+  const gi = J(await call(c, 'get_media_info', { url: typo(clip) }));
+  assert.ok(gi.seconds === 4 && gi.width === 720, JSON.stringify(gi));
+  const im = J(await call(c, 'import_media', { url: typo(clip) }));
+  assert.equal(im.url, clip, JSON.stringify(im));
+  ok('mistyped link (22 characters, as in the screenshot) in scenes, music, voice and get_media_info -> the right file');
+  const missing = clip.replace(/[^/]+$/, 'clip-1-000000.mp4');
+  const e = await call(c, 'make_video', { scenes: [{ url: missing }] });
+  assert.ok(e.isError && /not a file made in this chat/.test(e.content[0].text) && e.content[0].text.includes(`/files/${hash}/media/`), e.content[0].text);
+  const other = await conn('tier-b');
+  const e2 = await call(other, 'make_video', { scenes: [{ url: pic }] });
+  assert.ok(e2.isError && !e2.content[0].text.split('newest')[1]?.includes(hash), e2.content[0].text);
+  ok('a name that does not exist -> error lists the real links; another user still cannot use my file');
+}
+// 2. "Video failed: Invalid PNG image": what reaches the video model is now always a freshly written JPEG
+{
+  const dir = `${MD}/users/${hash}/media`;
+  execFileSync('ffmpeg', ['-loglevel', 'error', '-y', '-f', 'lavfi', '-i', 'testsrc2=s=3001x1999', '-frames:v', '1', '-c:v', 'mjpeg', '-f', 'image2', `${dir}/img-wrongtype.png`]); // JPEG bytes named .png
+  fs.writeFileSync(`${dir}/img-broken.png`, Buffer.concat([fs.readFileSync(`${dir}/${pic.split('/').pop()}`).subarray(0, 200), Buffer.alloc(50)]));
+  fs.writeFileSync(`${dir}/img-html.png`, '<html>404</html>');
+  const base = pic.replace(/[^/]+$/, '');
+  let t = await wait(c, J(await call(c, 'generate_video', { prompt: 'waves', first_frame_url: typo(base + 'img-wrongtype.png'), duration: 4, wait_seconds: 2 })));
+  assert.equal(t.state, 'done', JSON.stringify(t));
+  assert.ok(frames.at(-1).startsWith('data:image/jpeg;base64,/9j/'));
+  assert.match(probeData(frames.at(-1)), /^mjpeg,yuvj420p/);
+  ok('first frame with wrong content type and mistyped link -> sent as a real JPEG ' + probeData(frames.at(-1)));
+  await settle();
+  const b0 = maxOf('user-1');
+  const sent = frames.length;
+  for (const bad of [base + 'img-broken.png', base + 'img-html.png', base + 'img-gone.png', 'http://10.0.0.1/a.png']) {
+    const r3 = await call(c, 'generate_video', { prompt: 'waves', first_frame_url: bad, duration: 4, wait_seconds: 30 });
+    let x = r3.content[0].text;
+    if (x.startsWith('{')) x = JSON.stringify(await wait(c, JSON.parse(x)));
+    assert.match(x, /broken|not a png|not a file made|internal address/, bad + ' ' + x);
+  }
+  await settle();
+  assert.equal(frames.length, sent);
+  assert.ok(Math.abs(maxOf('user-1') - b0) < 1e-6);
+  ok('broken / html / missing / internal first frame -> clear error, nothing sent to the video model, nothing charged');
+  const br = await call(c, 'generate_image', { prompt: 'BROKEN picture', model: 'black-forest-labs/flux-3-image-klein' });
+  assert.ok(br.isError && /unreadable picture/.test(br.content[0].text), br.content[0].text);
+  await settle();
+  assert.ok(Math.abs(maxOf('user-1') - b0) < 1e-6);
+  ok('a broken picture from a provider is not saved and not charged');
+}
+// 3. "Music failed: no audio in the answer"
+{
+  await settle();
+  let b0 = maxOf('user-1');
+  const count = () => seen.filter((x) => x.path.endsWith('chat/completions')).length;
+  let k = count();
+  let m = J(await call(c, 'generate_music', { prompt: 'SILENT calm piano' }));
+  assert.equal(m.ok, true, JSON.stringify(m));
+  assert.equal(count() - k, 2);
+  assert.equal(seen.findLast((x) => x.path.endsWith('chat/completions')).api, 'or');
+  await settle();
+  assert.ok(Math.abs(b0 - maxOf('user-1') - 0.075) < 1e-6, String(b0 - maxOf('user-1')));
+  ok('no audio through LiteLLM -> asked once more directly, charged once');
+  for (const p of ['PLAINJSON piano', 'NOLINEEND piano']) assert.equal(J(await call(c, 'generate_music', { prompt: p })).ok, true, p);
+  ok('answer as plain JSON, or without the last line end -> audio read');
+  await settle();
+  b0 = maxOf('user-1');
+  k = count();
+  const rf = await call(c, 'generate_music', { prompt: 'REFUSE this' });
+  assert.ok(rf.isError && /cannot imitate that artist/.test(rf.content[0].text) && /content_filter/.test(rf.content[0].text), rf.content[0].text);
+  assert.equal(count() - k, 1);
+  const nv = await call(c, 'generate_music', { prompt: 'NEVER_AUDIO' });
+  assert.ok(nv.isError && /500 INTERNAL/.test(nv.content[0].text), nv.content[0].text);
+  await settle();
+  assert.ok(Math.abs(maxOf('user-1') - b0) < 1e-6);
+  assert.match(log, /\[music\].*no audio/);
+  ok('refusal / provider error -> the real reason is shown and logged, nothing charged');
+}
 
 console.log(`ALL ${n} CHECKS PASSED`);
 srv.kill();

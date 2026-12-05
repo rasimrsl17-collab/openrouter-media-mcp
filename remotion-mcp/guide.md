@@ -43,4 +43,5 @@ Tools: AI media (paid from the user's credit) + `make_video` (FFmpeg editing, fr
 - Same character/product in several pictures: pass earlier picture links as `reference_image_urls`.
 - A clip from a picture: `first_frame_url`.
 - Use only the models the tools list. Do not make more media than the user asked for.
-- If a media tool fails with an error that is not about credit or limits, try once with another model from its list; if that fails too, use a picture or a colour scene with text instead and finish the video.
+- If a media tool fails with an error that is not about credit or limits, try once more (for music: a short plain instrumental prompt, no artist or song names; otherwise another model from its list); if that fails too, use a picture or a colour scene with text instead and finish the video.
+- Copy links exactly. If a tool says a link is not a file made in this chat, take the right link from the list in that error and call again.
