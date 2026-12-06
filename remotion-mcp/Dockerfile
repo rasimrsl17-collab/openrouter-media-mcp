@@ -12,7 +12,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates
 WORKDIR /app
 COPY package.json package-lock.json ./
 RUN npm ci --omit=dev --no-audit --no-fund
-COPY server.js budget.js media.js prices.js egress.js social.js editor.js web.js stock.js clips.js tiers.js guide.md ./
+COPY server.js budget.js grant-credit.mjs media.js prices.js egress.js social.js editor.js web.js stock.js clips.js tiers.js guide.md ./
 COPY sfx ./sfx
 COPY test/smoke.mjs ./test/smoke.mjs
 

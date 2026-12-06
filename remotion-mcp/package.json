@@ -5,7 +5,7 @@
   "type": "module",
   "description": "studio MCP: AI media (LiteLLM/OpenRouter), FFmpeg video editing, social posting",
   "main": "server.js",
-  "scripts": { "start": "node server.js", "test": "node test/edit.mjs && node test/media.mjs && node test/social.mjs" },
+  "scripts": { "start": "node server.js", "test": "node test/edit.mjs && node test/media.mjs && node test/social.mjs && node test/grant.mjs" },
   "engines": { "node": ">=20" },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.2",
