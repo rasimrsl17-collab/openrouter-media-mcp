@@ -210,6 +210,10 @@ _HREFLANG = _lre.compile(r'<link\b[^>]*\bhreflang="[^"]*"[^>]*>\s*')
 def _inject(html, current, path):
     if 'id="lang-switch"' in html:
         return html
+    # nginx serves the landing page for "/" from billing's /billing/landing (which nginx itself blocks with 404).
+    # The menu must point at "/", "/ru", ... and never at "/billing/landing" ("EN" gave 404 from "/de/billing/landing").
+    if path == "/billing/landing":
+        path = "/"
     if current != "en":
         html = _lre.sub(r'(<html\b[^>]*?\blang=")en(")', r"\g<1>%s\2" % current, html, count=1)
     if "</head>" in html:
