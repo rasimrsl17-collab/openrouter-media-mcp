@@ -337,7 +337,11 @@ if [ "$CODE" = "404" ]; then green "Public linklər işləyir ($PUBLIC/files/)";
 step "Son: real yoxlama (bütün alətlər real API-lərlə, ən ucuz rejimdə)"
 if [ -n "${SKIP_SMOKE:-}" ] || [ -z "$SMOKE_ID" ]; then
   echo "Keçildi (SKIP_SMOKE və ya istifadəçi ID-si yoxdur)"
-elif docker exec -e SMOKE_USER_ID="$SMOKE_ID" "$NAME" node test/smoke.mjs; then
+elif docker exec -e SMOKE_USER_ID="$SMOKE_ID" "$NAME" node -e '
+  // the check makes ~6 videos: earlier runs today must not use up the Starter daily limit
+  const fs=require("fs"),f=(process.env.DATA_DIR||"/data/remotion")+"/counts.json",u=process.env.SMOKE_USER_ID;
+  try{const c=JSON.parse(fs.readFileSync(f,"utf8"));for(const k of Object.keys(c.users||{}))if(k.startsWith(u+"\u0000"))delete c.users[k];fs.writeFileSync(f,JSON.stringify(c))}catch{}
+' && docker exec -e SMOKE_USER_ID="$SMOKE_ID" "$NAME" node test/smoke.mjs; then
   green "Real yoxlama keçdi"
 else
   rollback
