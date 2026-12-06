@@ -835,7 +835,7 @@ const tools = {
     schema: z.object({
       prompt: z.string().min(3).max(2000),
       model: z.enum(media.MUSIC_LITELLM).optional()
-        .describe('Leave out: the cheapest (a short clip, looped by make_video for long videos). A "pro" model only if the user asked for a full song'),
+        .describe('Leave out: the server uses its music model (Lyria 3 Pro)'),
     }),
     run: async (a, uid) => {
       const r = await media.generateMusic(uid, mediaDir(uid), a);

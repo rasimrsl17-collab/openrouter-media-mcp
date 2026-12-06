@@ -138,7 +138,8 @@ umask 077
   echo "LITELLM_ADMIN_KEY=$ADMIN_KEY"
   echo "IMAGE_MODELS_LITELLM=$(pick IMAGE_MODELS_LITELLM '' 'recraft-v4.1-flash-v2,flux.2-klein-4b,seedream-5-0-flash')"
   echo "IMAGE_MODELS_DIRECT=$(pick IMAGE_MODELS_DIRECT '' 'black-forest-labs/flux-3-image-klein')"
-  echo "MUSIC_MODELS_LITELLM=$(pick MUSIC_MODELS_LITELLM '' 'lyria-3-pro-preview,lyria-3-clip-preview')"
+  # lyria-3-pro-preview only (the clip model often returned no audio); set MUSIC_MODELS_LITELLM=... when running to change it
+  echo "MUSIC_MODELS_LITELLM=${MUSIC_MODELS_LITELLM:-lyria-3-pro-preview}"
   echo "MUSIC_VIA=$(pick MUSIC_VIA '' litellm)"
   # video models: the saved list, plus models added later (each is added once; remove one with VIDEO_MODELS=... )
   VM="${VIDEO_MODELS:-$(pick VIDEO_MODELS ALLOWED_VIDEO_MODELS)}"

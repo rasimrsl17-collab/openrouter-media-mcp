@@ -21,7 +21,7 @@ const OR_KEY = env('OPENROUTER_API_KEY', '');
 // picture models: first list goes through LiteLLM (LiteLLM model names), second one direct to OpenRouter
 export const IMAGE_LITELLM = list('IMAGE_MODELS_LITELLM', 'recraft-v4.1-flash-v2,flux.2-klein-4b,seedream-5-0-flash');
 export const IMAGE_DIRECT = list('IMAGE_MODELS_DIRECT', 'black-forest-labs/flux-3-image-klein');
-export const MUSIC_LITELLM = list('MUSIC_MODELS_LITELLM', 'lyria-3-pro-preview,lyria-3-clip-preview');
+export const MUSIC_LITELLM = list('MUSIC_MODELS_LITELLM', 'lyria-3-pro-preview');
 export const VIDEO_MODELS = list('VIDEO_MODELS', env('ALLOWED_VIDEO_MODELS', ''));
 export const TTS_MODELS = list('TTS_MODELS', env('ALLOWED_TTS_MODELS', 'google/gemini-3.8-flash-tts'));
 const DEFAULT_VOICE = env('DEFAULT_TTS_VOICE', '');
@@ -208,7 +208,7 @@ async function readAudio(res) {
 }
 
 export async function generateMusic(uid, dir, { prompt, model }) {
-  // the cheapest model (short clip) unless a full song was asked for with a model name
+  // the first (default) music model; lyria-3-clip-preview was dropped: it often ended with no audio (<instrumental> then an error)
   const m = model || [...MUSIC_LITELLM].sort((a, b) => musicPrice(a) - musicPrice(b))[0];
   if (!MUSIC_LITELLM.includes(m)) throw new MediaError(`Unknown music model ${m}. Use one of: ${MUSIC_LITELLM.join(', ')}`);
   // MUSIC_VIA=direct: if the LiteLLM check showed music is not billed by LiteLLM, go direct and charge here

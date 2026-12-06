@@ -8,7 +8,7 @@ const want = {
   'Şəkil (LiteLLM)': list('IMAGE_MODELS_LITELLM', 'recraft-v4.1-flash-v2,flux.2-klein-4b,seedream-5-0-flash'),
   'Şəkil (birbaşa)': list('IMAGE_MODELS_DIRECT', 'black-forest-labs/flux-3-image-klein'),
   'Səs': list('TTS_MODELS', 'elevenlabs/eleven-v4-turbo'),
-  'Musiqi': list('MUSIC_MODELS_LITELLM', 'lyria-3-pro-preview,lyria-3-clip-preview'),
+  'Musiqi': list('MUSIC_MODELS_LITELLM', 'lyria-3-pro-preview'),
 };
 const video = list('VIDEO_MODELS', e.ALLOWED_VIDEO_MODELS);
 (async () => {
