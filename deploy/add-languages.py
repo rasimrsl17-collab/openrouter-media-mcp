@@ -194,10 +194,11 @@ def _switch(current, path):
     opts = "".join('<option data-c="%s" value="%s"%s>%s</option>'
                    % (c, _href(c, path), " selected" if c == current else "", LANG_NAMES.get(c, c)) for c in ORDER)
     auto = ""
-    if current == "en":  # first visit: follow the browser language once
-        auto = ("<script>(function(){try{if(localStorage.getItem('lang'))return;var L=(navigator.language||'').slice(0,2);"
-                "var ok=%s;if(ok.indexOf(L)>0){localStorage.setItem('lang',L);location.replace('/'+L+(location.pathname=='/'?'':location.pathname)"
-                "+location.search+location.hash)}else{localStorage.setItem('lang','en')}}catch(e){}})()</script>") % json.dumps(list(ORDER))
+    if current == "en":  # first visit: follow the browser language; later visits: the language chosen in the menu
+        auto = ("<script>(function(){try{var ok=%s,s=localStorage.getItem('lang'),L=s||(navigator.language||'').slice(0,2);"
+                "if(!s)localStorage.setItem('lang',ok.indexOf(L)>0?L:'en');"
+                "if(ok.indexOf(L)>0)location.replace('/'+L+(location.pathname=='/'?'':location.pathname)"
+                "+location.search+location.hash)}catch(e){}})()</script>") % json.dumps(list(ORDER))
     return ('<select id="lang-switch" aria-label="Language" onchange="try{localStorage.setItem(\'lang\',this.selectedOptions[0].dataset.c)}catch(e){};'
             'location.href=this.value" style="position:fixed;left:14px;bottom:14px;z-index:60;background:#212121;color:#fff;'
             'border:1px solid #444;border-radius:10px;padding:6px 8px;font-size:13px;font-family:inherit;cursor:pointer">'
@@ -214,6 +215,11 @@ def _inject(html, current, path):
     # The menu must point at "/", "/ru", ... and never at "/billing/landing" ("EN" gave 404 from "/de/billing/landing").
     if path == "/billing/landing":
         path = "/"
+    if current != "en" and path != "/":
+        # "Sign in" / "Start free" are links to "/" (the chat for a signed-in user). The translation had turned them
+        # into "/ru": a signed-in user landed on the landing page. "/" again; the script above returns visitors
+        # who are not signed in to their language landing page.
+        html = _lre.sub(r'(<a\b[^>]*?\bhref=")/%s(")' % _lre.escape(current), r"\1/\2", html)
     if current != "en":
         html = _lre.sub(r'(<html\b[^>]*?\blang=")en(")', r"\g<1>%s\2" % current, html, count=1)
     if "</head>" in html:
