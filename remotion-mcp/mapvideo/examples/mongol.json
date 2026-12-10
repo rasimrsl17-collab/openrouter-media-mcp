@@ -1,0 +1,59 @@
+{
+  "title": "THE MONGOL EMPIRE",
+  "subtitle": "Expansion under Genghis Khan and his successors",
+  "start_year": 1206,
+  "end_year": 1279,
+  "seconds": 37,
+  "match": ["Mongol Empire"],
+  "vassals": ["Tibet", "Novgorod", "Ryazan", "Seljuk Caliphate"],
+  "legend": {"main": "Mongol rule", "vassal": "Vassal states"},
+  "origin": {"lon": 102.8, "lat": 47.2},
+  "stages": [
+    {"from": 1206, "to": 1206, "polities": ["Mongol Empire"], "area": {"max_lon": 122}},
+    {"from": 1211, "to": 1215, "polities": ["Liao"]},
+    {"from": 1211, "to": 1215, "polities": ["Mongol Empire"], "area": {"min_lon": 122}},
+    {"from": 1216, "to": 1218, "polities": ["Kara Khitai Khaganate"]},
+    {"from": 1219, "to": 1221, "polities": ["Khwarazmian dynasty", "Ghaznavid Emirate", "Buyid dynasty"]},
+    {"from": 1219, "to": 1221, "polities": ["Buwayhid Emirates"], "area": {"min_lon": 56}},
+    {"from": 1225, "to": 1227, "polities": ["Xixia"]},
+    {"from": 1228, "to": 1231, "polities": ["Buwayhid Emirates"], "area": {"min_lon": 46, "max_lon": 56}},
+    {"from": 1230, "to": 1234, "polities": ["Song Empire"], "area": {"min_lat": 33.5}},
+    {"from": 1236, "to": 1238, "polities": ["Cuman Khanates", "Volga Bulgars"]},
+    {"from": 1236, "to": 1239, "polities": ["Georgia", "Armenia"]},
+    {"from": 1237, "to": 1240, "polities": ["Principality of Vladimir-Suzdal", "Principality of Novgorod", "Other Rus Principalities", "Principality of Kyiv", "Principality of Galicia-Volhynia"]},
+    {"from": 1241, "to": 1243, "polities": ["Byzantine Empire"]},
+    {"from": 1244, "to": 1247, "polities": ["Tibet"]},
+    {"from": 1252, "to": 1254, "polities": ["Nan Chao"]},
+    {"from": 1257, "to": 1258, "polities": ["Buwayhid Emirates"], "area": {"max_lon": 46}},
+    {"from": 1257, "to": 1259, "polities": ["Goryeo"], "vassal": true},
+    {"from": 1252, "to": 1273, "polities": ["Song Empire"], "area": {"max_lat": 33.5, "max_lon": 111}},
+    {"from": 1273, "to": 1279, "polities": ["Song Empire"], "area": {"max_lat": 33.5}}
+  ],
+  "cities": [
+    {"name": "Karakorum", "lon": 102.8, "lat": 47.2, "year": 1206},
+    {"name": "Zhongdu (Beijing)", "lon": 116.4, "lat": 39.9, "year": 1215},
+    {"name": "Samarkand", "lon": 66.97, "lat": 39.65, "year": 1220},
+    {"name": "Kyiv", "lon": 30.5, "lat": 50.45, "year": 1240},
+    {"name": "Baghdad", "lon": 44.4, "lat": 33.3, "year": 1258},
+    {"name": "Hangzhou", "lon": 120.15, "lat": 30.27, "year": 1276}
+  ],
+  "events": [
+    {"year": 1206, "text": "Temüjin is proclaimed Genghis Khan"},
+    {"year": 1215, "text": "Zhongdu, the Jin capital, falls"},
+    {"year": 1218, "text": "Kara Khitai is conquered"},
+    {"year": 1220, "text": "The Khwarazmian Empire collapses"},
+    {"year": 1227, "text": "Western Xia destroyed · Genghis Khan dies"},
+    {"year": 1234, "text": "The Jin dynasty is destroyed"},
+    {"year": 1240, "text": "Kyiv is sacked"},
+    {"year": 1243, "text": "Seljuks of Rum become vassals"},
+    {"year": 1258, "text": "Baghdad is sacked"},
+    {"year": 1279, "text": "The Southern Song falls"}
+  ],
+  "divisions": [
+    {"label": "GOLDEN HORDE", "names": ["Khanate of the Golden Horde", "Novgorod", "Ryazan"]},
+    {"label": "CHAGATAI KHANATE", "names": ["Chagatai Khanate"]},
+    {"label": "ILKHANATE", "names": ["Ilkhanate", "Seljuk Caliphate"]},
+    {"label": "YUAN DYNASTY", "names": ["Great Khanate", "Tibet"]}
+  ],
+  "final_text": "1260s: the empire splits into four khanates"
+}

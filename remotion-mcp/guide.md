@@ -38,6 +38,14 @@ Tools: AI media (paid from the user's credit) + `make_video` (FFmpeg editing, fr
 - Music volume is lowered automatically under a voice-over (`music_volume` to change it).
 - Longest video: 10 minutes; at most 200 scenes.
 
+## Historical maps (`make_map_video`, free, no AI)
+For "how an empire grew/fell" videos. Borders come from real data with snapshots for some years only; the years between are interpolated.
+1. `map_lookup` with `query` (English name part) and the years: get the exact `match` names and which years have data. Pick `start_year`/`end_year` so at least one snapshot lies in or at each end of the range; few snapshots = more guessing.
+2. When a gap between snapshots is long (e.g. 1200 -> 1279 for the Mongols), add `stages` with real conquest dates; `map_lookup` with `region_of` lists the earlier states inside the later territory (stage `polities`). Use `area` (degrees) only to split one state between two dates.
+3. Cities (lon/lat, year they are taken), up to ~8 events (short captions; they need ~2 s each on screen), optional `divisions` for the final split. Write the texts in the user's language; `bc_label` too.
+4. Default 16:9, 720p, ~30 s (1-3 min of work per 30 s). The result is silent: put it into `make_video` as a scene for music/voice-over, and keep the burned-in data credit; put "Borders: historical-basemaps (A. Ourednik), GPL-3.0; base map: Natural Earth" in the YouTube description.
+5. Pass on `note` (warnings: names not found, captions delayed, ...) and say borders are approximate between data years.
+
 ## AI media rules
 - Prompts in English, concrete (subject, setting, light, camera, style). Ask for no text inside pictures/clips: put words with `text` in `make_video` instead (AI spells badly).
 - Same character/product in several pictures: pass earlier picture links as `reference_image_urls`.
