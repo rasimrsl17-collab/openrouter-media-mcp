@@ -1,0 +1,30 @@
+{
+  "title": "THE RISE OF THE OTTOMAN EMPIRE",
+  "subtitle": "From the Balkans and Anatolia to three continents",
+  "start_year": 1400,
+  "end_year": 1700,
+  "seconds": 40,
+  "match": ["Ottoman Empire"],
+  "exclude": ["Bulgar Khanate"],
+  "vassals": ["Crimean Khanate"],
+  "color": "#c0392b",
+  "legend": {"main": "Ottoman rule", "vassal": "Vassal states"},
+  "origin": {"lon": 29.06, "lat": 40.19},
+  "cities": [
+    {"name": "Bursa", "lon": 29.06, "lat": 40.19, "year": 1400},
+    {"name": "Constantinople", "lon": 28.98, "lat": 41.01, "year": 1453},
+    {"name": "Cairo", "lon": 31.24, "lat": 30.04, "year": 1517},
+    {"name": "Baghdad", "lon": 44.4, "lat": 33.3, "year": 1534},
+    {"name": "Buda", "lon": 19.04, "lat": 47.5, "year": 1541},
+    {"name": "Vienna", "lon": 16.37, "lat": 48.21, "year": 1529}
+  ],
+  "events": [
+    {"year": 1402, "text": "Defeat at Ankara against Timur"},
+    {"year": 1453, "text": "Mehmed II takes Constantinople"},
+    {"year": 1514, "text": "Battle of Chaldiran"},
+    {"year": 1517, "text": "Egypt and the Mamluk lands are conquered"},
+    {"year": 1529, "text": "First siege of Vienna"},
+    {"year": 1534, "text": "Baghdad is taken"},
+    {"year": 1683, "text": "Second siege of Vienna fails"}
+  ]
+}
