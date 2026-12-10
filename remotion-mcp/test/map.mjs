@@ -48,12 +48,16 @@ const until = async (c, j) => {
   return j;
 };
 const probe = (f) => JSON.parse(execFileSync('ffprobe', ['-v', 'error', '-show_streams', '-show_format', '-of', 'json', f]));
+// counts render.py processes by reading /proc (the image has no pgrep)
 const renderers = () => {
-  try {
-    return execFileSync('pgrep', ['-f', 'mapvideo/render.py']).toString().trim().split('\n').filter(Boolean).length;
-  } catch {
-    return 0;
+  let n = 0;
+  for (const d of fs.readdirSync('/proc')) {
+    if (!/^\d+$/.test(d)) continue;
+    try {
+      if (fs.readFileSync(`/proc/${d}/cmdline`, 'utf8').includes('mapvideo/render.py')) n++;
+    } catch {}
   }
+  return n;
 };
 
 const A = await conn('alice');
