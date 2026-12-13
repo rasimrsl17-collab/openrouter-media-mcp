@@ -19,11 +19,11 @@ jobs:
           docker volume create studio-data
           docker run --rm -v studio-data:/data -e TEST_DATA_ROOT=/data \
             -v "$PWD/remotion-mcp/test:/app/test:ro" -w /app studio-test \
-            sh -c 'node test/choice.mjs && node test/edit.mjs && node test/media.mjs && node test/social.mjs && node test/stock.mjs && node test/clips.mjs && node test/queue.mjs && node test/tiers.mjs'
+            sh -c 'node test/choice.mjs && node test/edit.mjs && node test/media.mjs && node test/social.mjs && node test/stock.mjs && node test/clips.mjs && node test/queue.mjs && node test/tiers.mjs && node test/map.mjs'
       - name: Server starts in the image and answers
         run: |
           docker run -d --name studio-check -e MCP_SHARED_SECRET=x -v studio-data:/data/remotion studio-test
-          for i in $(seq 1 20); do docker exec studio-check node -e "fetch('http://127.0.0.1:3700/health').then(r=>r.json()).then(j=>{console.log(j);process.exit(j.ok&&j.ffmpeg?0:1)}).catch(()=>process.exit(1))" && exit 0; sleep 2; done
+          for i in $(seq 1 20); do docker exec studio-check node -e "fetch('http://127.0.0.1:3700/health').then(r=>r.json()).then(j=>{console.log(j);process.exit(j.ok&&j.ffmpeg&&j.maps?0:1)}).catch(()=>process.exit(1))" && exit 0; sleep 2; done
           docker logs studio-check; exit 1
   scripts:
     runs-on: ubuntu-latest
@@ -32,4 +32,5 @@ jobs:
       - name: Shell and Python scripts parse
         run: |
           for f in deploy/*.sh; do bash -n "$f"; done
-          python3 -m py_compile deploy/lcyaml.py
+          python3 -m py_compile deploy/lcyaml.py remotion-mcp/mapvideo/render.py
+          sh -n remotion-mcp/mapvideo/fetch-data.sh

@@ -1,0 +1,24 @@
+{
+  "title": "THE OTTOMAN DECLINE",
+  "subtitle": "Territory lost between 1700 and 1914",
+  "start_year": 1700,
+  "end_year": 1914,
+  "seconds": 30,
+  "match": ["Ottoman Empire"],
+  "vassals": ["Egypt"],
+  "snapshots": [1700, 1715, 1783, 1815, 1878, 1914],
+  "color": "#c0392b",
+  "legend": {"main": "Ottoman rule", "vassal": "Autonomous Egypt"},
+  "cities": [
+    {"name": "Istanbul", "lon": 28.98, "lat": 41.01, "year": 1700},
+    {"name": "Cairo", "lon": 31.24, "lat": 30.04, "year": 1700},
+    {"name": "Belgrade", "lon": 20.46, "lat": 44.82, "year": 1700}
+  ],
+  "events": [
+    {"year": 1699, "text": "Treaty of Karlowitz: Hungary is lost"},
+    {"year": 1774, "text": "Treaty of Küçük Kaynarca"},
+    {"year": 1830, "text": "Greece becomes independent"},
+    {"year": 1878, "text": "Congress of Berlin"},
+    {"year": 1912, "text": "Balkan Wars"}
+  ]
+}

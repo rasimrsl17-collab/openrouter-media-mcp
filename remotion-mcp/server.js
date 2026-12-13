@@ -22,6 +22,7 @@ import { EditError, FORMATS, SFX, SFX_FILES, cutClip, frameSize, extendAudio, ma
 import { WebError, importMedia, readWebsite } from './web.js';
 import * as stock from './stock.js';
 import * as clips from './clips.js';
+import * as mapvideo from './mapvideo.js';
 
 const HERE = path.dirname(new URL(import.meta.url).pathname);
 const env = (k, d) => (process.env[k] ?? '').trim() || d;
@@ -56,6 +57,13 @@ try {
 } catch {
   console.error('[ffmpeg] not found: make_video and extend_audio will fail');
 }
+// make_map_video needs python3 (numpy, scipy, Pillow) and the border data baked into the image
+let MAPS_OK = false;
+try {
+  execFileSync(env('MAP_PYTHON', 'python3'), ['-c', 'import numpy, scipy.ndimage, PIL.ImageDraw'], { stdio: 'ignore' });
+  MAPS_OK = fs.existsSync(path.join(mapvideo.MAP_DATA_DIR, 'hb', 'world_1279.geojson')) && fs.existsSync(path.join(mapvideo.MAP_DATA_DIR, 'ne', 'ne_50m_land.geojson'));
+} catch {}
+if (!MAPS_OK) console.error(`[maps] python3 with numpy/scipy/Pillow or the map data in ${mapvideo.MAP_DATA_DIR} is missing: make_map_video will fail`);
 fs.mkdirSync(DATA_DIR, { recursive: true });
 fs.chmodSync(DATA_DIR, 0o700);
 fs.rmSync(path.join(DATA_DIR, 'tmp'), { recursive: true, force: true }); // work folders left by a stopped edit
@@ -258,7 +266,7 @@ async function runEdit(job) {
     if (job.onFail) job.onFail();
   }
   job.finished = Date.now();
-  if (job.state === 'done' && job.work > 5) RATE = Math.min(3, Math.max(0.05, RATE * 0.8 + ((job.finished - job.started) / 1000 / job.work) * 0.2));
+  if (job.state === 'done' && job.work > 5 && !job.ownEstimate) RATE = Math.min(3, Math.max(0.05, RATE * 0.8 + ((job.finished - job.started) / 1000 / job.work) * 0.2));
 }
 
 /** Seconds until a queued job starts and ends (estimate). */
@@ -340,6 +348,10 @@ function view(job) {
       v.next = job.result.truncated
         ? `Read the transcript; the rest: get_video_transcript with from_seconds ${job.result.next_from}. Then pick the best moments and call cut_clips.`
         : 'Read the transcript, pick the best moments (see cut_clips) and call cut_clips with this video_id.';
+    if (job.spec.mode === 'map')
+      v.next = job.result?.ok
+        ? 'Done. Answer the user with result.url (silent MP4: add music or a voice-over with make_video, using it as a scene). Pass on result.note if there is one.'
+        : 'Fix the problem named in the error (map_lookup finds names and years) and call make_map_video again.';
     if (job.spec.mode === 'clips') v.next = job.result?.ok ? 'Done. Answer the user with the clip links (result.clips).' : 'Fix the problem named in the error and call cut_clips again.';
   }
   return v;
@@ -575,6 +587,109 @@ const tools = {
     },
   },
 
+  map_lookup: {
+    description:
+      'For make_map_video: the years that have border data (a snapshot of the world\'s borders in that year), and the states whose name ' +
+      'contains `query` in those years, with their area (bbox: min lon, min lat, max lon, max lat). Use it before make_map_video to get ' +
+      'the exact `match` names, and to plan `stages`: `region_of` lists which states of `lookup_year` lay inside a state of `region_of.year` ' +
+      '(e.g. which states of 1200 the Mongols held in 1279). Free, a few seconds.',
+    schema: z.object({
+      query: z.string().min(2).max(60).optional().describe('part of a state\'s name in English, as historians name it (e.g. "ottoman", "mongol", "roman", "safavid")'),
+      from_year: z.number().int().min(-130000).max(2100).optional().describe('BC as negative years'),
+      to_year: z.number().int().min(-130000).max(2100).optional(),
+      region_of: z.object({
+        match: z.array(z.string().max(80)).min(1).max(10).describe('state names, exact as map_lookup lists them'),
+        year: z.number().int().describe('a year that has border data'),
+      }).optional(),
+      lookup_year: z.number().int().optional().describe('with region_of: the earlier year whose states to list'),
+    }),
+    run: async (a, uid, signal) => mapvideo.lookup(a, signal),
+  },
+
+  make_map_video: {
+    description:
+      'Animated historical map (no AI cost): a state\'s territory grows and shrinks on a map year by year, drawn from real border data ' +
+      '(historical-basemaps by A. Ourednik, GPL-3.0; a credit line is burned into the corner, keep it, and put the source in the YouTube description). ' +
+      'Title, year counter, cities that appear in their year, captions for events, vassal states, and at the end optional divisions (e.g. the four khanates). ' +
+      'The data has border snapshots for some years only (map_lookup lists them); every snapshot in the range is shown as the data has it and the years ' +
+      'between are interpolated, so give `stages` (real conquest dates per region) for accuracy when a gap is long. ' +
+      'Silent MP4: use it as a scene in make_video to add music or a voice-over. Returns job_id: call job_status until done. ' +
+      'Takes about 1-3 minutes of work per 30 s of video.',
+    schema: z.object({
+      title: z.string().max(80).default(''),
+      subtitle: z.string().max(140).default(''),
+      start_year: z.number().int().min(-130000).max(2100).describe('first year shown (BC as negative)'),
+      end_year: z.number().int().min(-130000).max(2100).describe('last year shown'),
+      match: z.array(z.string().min(2).max(80)).min(1).max(20)
+        .describe('state names exactly as map_lookup lists them; a part of the map counts when its name, subject_of or part_of is one of these'),
+      exclude: z.array(z.string().max(80)).max(20).optional().describe('names to leave out although they match (e.g. a data error)'),
+      vassals: z.array(z.string().max(80)).max(20).optional().describe('matched names drawn lighter as vassal states'),
+      snapshots: z.array(z.number().int()).max(60).optional().describe('use only these data years (to skip a snapshot that disagrees with its neighbours)'),
+      origin: z.object({ lon: z.number(), lat: z.number() }).optional().describe('where growth starts if no land is held at the start (default: first city)'),
+      stages: z.array(z.object({
+        from: z.number(), to: z.number().describe('years of the conquest of this region'),
+        polities: z.array(z.string().max(80)).max(20).optional().describe('states of `year` (exact names) whose land this stage takes'),
+        year: z.number().int().optional().describe('data year for polities (default: the snapshot before)'),
+        area: z.object({ min_lon: z.number().optional(), max_lon: z.number().optional(), min_lat: z.number().optional(), max_lat: z.number().optional() })
+          .optional().describe('only the part of those states inside these degrees (the cut line is drawn irregular, like a border)'),
+        vassal: z.boolean().optional(),
+      })).max(60).optional()
+        .describe('conquest dates per region; land of the later snapshot that no stage covers takes the nearest stage. Leave out to spread evenly between snapshots'),
+      cities: z.array(z.object({
+        name: z.string().max(40), lon: z.number().min(-180).max(180), lat: z.number().min(-85).max(85),
+        year: z.number().optional().describe('year the city appears (default: start)'), until: z.number().optional(),
+      })).max(20).optional(),
+      events: z.array(z.object({ year: z.number(), text: z.string().max(90) })).max(30).optional()
+        .describe('captions, one at a time; at least ~2 s apart on screen, so keep them few for fast timelines'),
+      labels: z.array(z.object({
+        text: z.string().max(40), lon: z.number(), lat: z.number(), from_year: z.number().optional(), until_year: z.number().optional(),
+      })).max(20).optional().describe('free text on the map (regions, peoples)'),
+      divisions: z.array(z.object({
+        label: z.string().max(40), names: z.array(z.string().max(80)).min(1).max(10),
+        lon: z.number().optional(), lat: z.number().optional(),
+      })).max(8).optional().describe('final scene: the territory split into these named parts (names of the end year), with borders between them'),
+      final_text: z.string().max(100).optional().describe('caption of the final scene'),
+      color: z.string().regex(/^#?[0-9a-fA-F]{6}$/).optional().describe('territory colour, default gold'),
+      legend: z.object({ main: z.string().max(40).optional(), vassal: z.string().max(40).optional() }).optional(),
+      bc_label: z.string().max(10).default('BC').describe('word after BC years, in the video\'s language (e.g. "e.ə.")'),
+      seconds: z.number().min(12).max(180).default(30),
+      format: z.enum(Object.keys(FORMATS)).default('16:9'),
+      quality: z.enum(['720p', '1080p']).default('720p').describe('720p is faster; 1080p only if the user asked for it'),
+      wait_seconds: z.number().int().min(0).max(WAIT_MAX).default(WAIT_MAX),
+    }),
+    run: async (a, uid, signal) => {
+      const P = await planOf(uid);
+      if (!take(uid, 'edit', 0, P.lim('edit')))
+        throw new UserError(`Daily limit of edited videos reached (${P.lim('edit')}).` + P.up((t) => `${t.edit} edited videos a day`, (t) => t.edit > P.lim('edit')));
+      let hdNote;
+      if (a.quality === '1080p' && P.T && !P.T.hd) {
+        a.quality = '720p';
+        hdNote = 'made in 720p: 1080p is not in this pack.' + P.up(() => '1080p', (t) => t.hd);
+      }
+      const maxSeconds = Math.min(MAX_SECONDS, P.T?.video_seconds ?? MAX_SECONDS);
+      if (a.seconds > maxSeconds)
+        throw new UserError(`The video would be ${Math.round(a.seconds)} s; the longest is ${maxSeconds} s.` +
+          P.up((t) => `videos up to ${t.video_seconds / 60} min`, (t) => t.video_seconds >= a.seconds));
+      if (a.end_year <= a.start_year) throw new UserError('end_year must be after start_year.');
+      const { w, h } = frameSize(a.format, a.quality);
+      const { wait_seconds: _w, format: _f, quality: _q, ...spec } = a;
+      const out = path.join(mediaDir(uid), `map-${Date.now()}-${crypto.randomBytes(3).toString('hex')}.mp4`);
+      const est = mapvideo.estimateSeconds(a.seconds, w, h);
+      take(uid, 'edit', 1);
+      const job = startEdit(uid, 'map', async (job) => {
+        const r = await mapvideo.render(spec, {
+          out, w, h, work: path.join(DATA_DIR, 'tmp', `map-${job.id}`), signal: job.abort.signal,
+          onProgress: (p) => (job.progress = p), timeoutMs: Math.max(600, est * 6) * 1000,
+        });
+        const notes = [...(r.warnings || []), hdNote].filter(Boolean).join(' | ');
+        return { ok: true, url: fileUrl(uid, out), seconds: r.seconds, size: `${w}x${h}`, data_years: r.data_years, ...(notes ? { note: notes } : {}) };
+      }, est / RATE, Boolean(P.T?.priority));
+      job.ownEstimate = true; // its time per unit is not that of make_video: keep it out of RATE
+      job.onFail = () => take(uid, 'edit', -1);
+      return waitFor(job, a.wait_seconds, signal);
+    },
+  },
+
   load_video: {
     description:
       "Long video -> clips, step 1: load the user's OWN long video (up to " + SOURCE_MAX_MINUTES + ' min) from a link: Google Drive ' +
@@ -779,7 +894,7 @@ const tools = {
   },
 
   job_status: {
-    description: 'State of a make_video / extend_audio / generate_video / load_video / cut_clips job; waits up to wait_seconds for it to finish.',
+    description: 'State of a make_video / make_map_video / extend_audio / generate_video / load_video / cut_clips job; waits up to wait_seconds for it to finish.',
     schema: z.object({ job_id: z.string(), wait_seconds: z.number().int().min(0).max(WAIT_MAX).default(WAIT_MAX) }),
     run: async (a, uid, signal) => {
       const job = jobs.get(a.job_id.trim());
@@ -789,7 +904,7 @@ const tools = {
   },
 
   cancel_job: {
-    description: 'Stop a make_video / extend_audio job. (An AI video cannot be stopped: it is already paid.)',
+    description: 'Stop a make_video / make_map_video / extend_audio job. (An AI video cannot be stopped: it is already paid.)',
     schema: z.object({ job_id: z.string() }),
     run: async (a, uid) => {
       const job = jobs.get(a.job_id.trim());
@@ -1170,7 +1285,7 @@ const app = express();
 app.disable('x-powered-by');
 app.use(express.json({ limit: '2mb' }));
 
-app.get('/health', (_req, res) => res.json({ ok: true, ffmpeg: FFMPEG_OK, running, queued: queue.length }));
+app.get('/health', (_req, res) => res.json({ ok: true, ffmpeg: FFMPEG_OK, maps: MAPS_OK, running, queued: queue.length }));
 
 // made files (old Remotion renders under projects/ are still served until they expire)
 app.get('/files/:user/{*rest}', (req, res) => {
