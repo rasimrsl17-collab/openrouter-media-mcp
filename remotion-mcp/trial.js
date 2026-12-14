@@ -23,7 +23,8 @@ export const MAX = Object.fromEntries(
     .map(([k, n]) => [k, Number(n)]),
 );
 // pack limits for a trial account (same keys as tiers.js)
-export const LIMITS = { edit: VIDEOS, posts_per_day: 0, post_days_week: 0, stock: 10, sfx: 10, source: 0, video_seconds: SECONDS, source_minutes: 0, hd: false, schedule: false, priority: false };
+// edit: a daily ceiling only; the one-video limit is trial.startVideo (so the user hears "trial used", not "daily limit")
+export const LIMITS = { edit: 20, posts_per_day: 0, post_days_week: 0, stock: 10, sfx: 10, source: 0, video_seconds: SECONDS, source_minutes: 0, hd: false, schedule: false, priority: false };
 
 let FILE = '';
 export function initTrial(dataDir) {
