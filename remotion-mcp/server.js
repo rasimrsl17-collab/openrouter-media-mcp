@@ -499,6 +499,7 @@ const tools = {
       const P = await planOf(uid);
       const left = {};
       for (const k of ['edit', 'stock', 'sfx', 'source', ...(P.T ? [] : ['post'])]) if (Number.isFinite(P.lim(k))) left[k] = Math.max(0, leftToday(uid, k, P.lim(k)));
+      if (P.trial) left.edit = trial.videosLeft(uid); // the trial has one video in all, not a daily count
       const today = new Date().toISOString().slice(0, 10);
       const week = P.T ? [...new Set((postLog()[uid] || []).filter((x) => weekOf(x.day) === weekOf(today)).map((x) => x.day))].sort() : undefined;
       return {
