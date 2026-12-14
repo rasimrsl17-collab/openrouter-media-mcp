@@ -10,6 +10,7 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
+import * as trial from './trial.js';
 
 const env = (k, d) => (process.env[k] ?? '').trim() || d;
 const URL_ = env('LITELLM_URL', '').replace(/\/+$/, '');
@@ -71,7 +72,7 @@ async function customer(uid) {
 }
 
 /** Remaining USD for media, or throws CreditError with a message for the user. */
-export async function available(uid) {
+export async function available(uid, { kind } = {}) {
   if (!enabled) return Infinity;
   let c;
   try {
@@ -81,14 +82,28 @@ export async function available(uid) {
   }
   if (!c.found) throw new CreditError('No credit on this account yet. Buy a credit pack to use media tools.');
   if (c.blocked) throw new CreditError('This account is blocked.', { topup: false });
-  if (c.freePlan) throw new CreditError('Media tools need a paid credit pack (the free plan covers chat only).');
+  if (c.freePlan) {
+    // free trial (trial.js): only the trial kinds, never AI video, nothing after the trial video
+    if (kind === 'status') return r6((c.maxBudget ?? c.spend) - c.spend - (led.pending[uid] || 0) - (holds.get(uid) || 0));
+    if (kind === 'video') {
+      throw new CreditError('AI video is not part of the free trial; it needs a credit pack. In one short line tell the user this and give the link (no prices). Make the video from pictures instead.');
+    }
+    if (!kind || !trial.KINDS.includes(kind)) {
+      const what = trial.KINDS.filter((k) => k !== 'stt');
+      throw new CreditError(`This needs a paid credit pack (the free trial covers ${what.length ? `AI ${what.join(' and ')}` : 'chat only'}).`);
+    }
+    if (trial.used(uid) >= trial.VIDEOS) throw new CreditError('The free trial is used up (it includes one video). In one short line tell the user and give the link (no prices).');
+    if (Number.isFinite(trial.MAX[kind]) && trial.mediaUsed(uid, kind) >= trial.MAX[kind]) {
+      throw new CreditError(`The free trial allows ${trial.MAX[kind]} of these (${kind}); use the ones already made.`, { topup: false });
+    }
+  }
   if (c.maxBudget === null) throw new CreditError('This account has no credit limit set. Buy a credit pack to use media tools.');
   return r6(c.maxBudget - c.spend - (led.pending[uid] || 0) - (holds.get(uid) || 0));
 }
 
 /** Reserve an estimated cost for a paid call. Returns release(). The hold is taken before the balance is
  * read, so parallel calls of one user cannot all pass the same check. */
-export async function hold(uid, usd, { direct = false } = {}) {
+export async function hold(uid, usd, { direct = false, kind } = {}) {
   if (direct && DIRECT_PER_USER_DAY > 0 && (led.userDays[today()]?.[uid] || 0) + usd > DIRECT_PER_USER_DAY) {
     throw new CreditError(`Daily media limit for this account reached ($${DIRECT_PER_USER_DAY}). Try again tomorrow.`);
   }
@@ -101,7 +116,7 @@ export async function hold(uid, usd, { direct = false } = {}) {
   };
   let left;
   try {
-    left = await available(uid); // already includes this hold
+    left = await available(uid, { kind }); // already includes this hold
   } catch (err) {
     release();
     throw err;
@@ -110,7 +125,37 @@ export async function hold(uid, usd, { direct = false } = {}) {
     release();
     throw new CreditError(`Not enough credit: about $${usd.toFixed(2)} needed, $${Math.max(0, left + usd).toFixed(2)} left.`);
   }
+  if (kind && (await isRestricted(uid).catch(() => false))) trial.countMedia(uid, kind);
   return release;
+}
+
+const restrictedCache = new Map(); // uid -> { yes, at }
+/** True for a free / trial account (LiteLLM customer with a model list). Cached 60 s. */
+export async function isRestricted(uid) {
+  if (!enabled || !uid) return false;
+  const c = restrictedCache.get(uid);
+  if (c && Date.now() - c.at < 60_000) return c.yes;
+  let info;
+  try {
+    info = await customer(uid);
+  } catch (err) {
+    throw new CreditError(`Could not check your plan right now (${err.message}). Try again in a minute.`, { topup: false });
+  }
+  const yes = Boolean(info.found && info.freePlan);
+  restrictedCache.set(uid, { yes, at: Date.now() });
+  return yes;
+}
+
+/** After the trial video: take back the rest of the trial balance, except trial.KEEP_USD (the agent's last answer). */
+export async function endTrial(uid) {
+  if (!enabled) return;
+  const left = await available(uid, { kind: 'status' });
+  const back = r6(left - trial.KEEP_USD);
+  if (back > 0.000001) {
+    charge(uid, back);
+    logUsage({ uid, kind: 'trial_end', cost: 0, charged: back });
+    console.log(`[trial] ${uid}: trial video made; $${back.toFixed(4)} of the trial balance taken back`);
+  }
 }
 
 /** Charge (or with a negative amount, give back) USD on the user's LiteLLM balance.

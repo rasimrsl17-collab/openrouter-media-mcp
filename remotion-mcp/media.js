@@ -111,7 +111,7 @@ export async function generateImage(uid, dir, { prompt, aspect_ratio, model, ref
   const m = model || [...IMAGE_LITELLM, ...IMAGE_DIRECT].sort((a, b) => imagePrice(a) - imagePrice(b))[0];
   const viaLite = IMAGE_LITELLM.includes(m);
   if (!viaLite && !IMAGE_DIRECT.includes(m)) throw new MediaError(`Unknown picture model ${m}. Use one of: ${[...IMAGE_LITELLM, ...IMAGE_DIRECT].join(', ')}`);
-  const release = await hold(uid, imagePrice(m) * MARKUP, { direct: !viaLite });
+  const release = await hold(uid, imagePrice(m) * MARKUP, { direct: !viaLite, kind: 'image' });
   try {
     let res;
     if (viaLite) {
@@ -215,7 +215,7 @@ export async function generateMusic(uid, dir, { prompt, model }) {
   const first = MUSIC_VIA === 'direct' ? 'openrouter' : 'litellm';
   // an answer without sound is asked for once more, over the other way to the same model when there is one
   const routes = [first, first === 'litellm' && OR_KEY ? 'openrouter' : first];
-  const release = await hold(uid, musicPrice(m) * MARKUP, { direct: first === 'openrouter' });
+  const release = await hold(uid, musicPrice(m) * MARKUP, { direct: first === 'openrouter', kind: 'music' });
   try {
     const body = { stream: true, stream_options: { include_usage: true }, modalities: ['text', 'audio'], audio: { format: 'mp3' }, messages: [{ role: 'user', content: prompt }] };
     const started = Date.now();
@@ -366,7 +366,7 @@ export async function generateSpeech(uid, dir, { text: script, voice, model, say
   if (!TTS_MODELS.includes(m)) throw new MediaError(`Unknown voice model ${m}. Use one of: ${TTS_MODELS.join(', ')}`);
   // held first; the real cost is read from OpenRouter afterwards (speech answers are audio, without a cost field)
   const cost = Math.max(0.001, (text.length / 1000) * (PRICES.speechHoldPer1kChars[m] ?? EST.ttsPer1k));
-  const release = await hold(uid, cost * MARKUP, { direct: true });
+  const release = await hold(uid, cost * MARKUP, { direct: true, kind: 'speech' });
   try {
     // only a voice this model lists (case fixed); an unknown one is replaced by the default voice
     const voices = await speechVoices(m);
@@ -450,7 +450,7 @@ async function sttOnce(bytes, language) {
  */
 export async function transcribe(uid, file, { seconds, language, work, signal } = {}) {
   const est = Math.max(0.001, (seconds || 60) * (PRICES.sttPerSecond[STT_MODEL] ?? 0.0001));
-  const release = await hold(uid, est * MARKUP, { direct: true });
+  const release = await hold(uid, est * MARKUP, { direct: true, kind: 'stt' });
   const dir = path.join(work, `stt-${crypto.randomBytes(4).toString('hex')}`);
   fs.mkdirSync(dir, { recursive: true });
   try {
@@ -628,7 +628,7 @@ export function videoTask(uid, dir, args, { localFile, ffmpeg, persist }) {
     // the published price of this model at this resolution (a first frame counts as a reference picture)
     const perSec = videoPerSecond(m, body.resolution, { reference: Boolean(body.frame_images) }) ?? EST.videoPerSecond;
     const est = (perSec * duration + (body.frame_images ? PRICES.video[m]?.extraImage || 0 : 0)) * MARKUP;
-    const release = await hold(uid, est, { direct: true });
+    const release = await hold(uid, est, { direct: true, kind: 'video' });
     let rec;
     try {
       job.stage = 'submitting';

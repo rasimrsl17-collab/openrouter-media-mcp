@@ -6,7 +6,7 @@ const URL_ = env('BILLING_TIER_URL', '');
 const KEY = env('BILLING_TIER_KEY', '');
 const TOPUP = env('TOPUP_URL', '');
 
-export const NAMES = { starter: 'Starter ($10)', pro: 'Pro ($30)', business: 'Business ($100)' };
+export const NAMES = { trial: 'Free trial', starter: 'Starter ($10)', pro: 'Pro ($30)', business: 'Business ($100)' };
 const ORDER = ['starter', 'pro', 'business'];
 
 // per day: edit (videos + clips), stock (searches), sfx (effects added), source (minutes of long video loaded)

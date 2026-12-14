@@ -13,7 +13,8 @@ import { z } from 'zod';
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
-import { CreditError, available, initBudget, pendingFor } from './budget.js';
+import { CreditError, available, endTrial, initBudget, isRestricted, pendingFor } from './budget.js';
+import * as trial from './trial.js';
 import * as tiers from './tiers.js';
 import * as media from './media.js';
 import { safeDownload } from './egress.js';
@@ -68,6 +69,7 @@ fs.mkdirSync(DATA_DIR, { recursive: true });
 fs.chmodSync(DATA_DIR, 0o700);
 fs.rmSync(path.join(DATA_DIR, 'tmp'), { recursive: true, force: true }); // work folders left by a stopped edit
 initBudget(DATA_DIR);
+trial.initTrial(DATA_DIR);
 for (const f of ['ledger.json', 'counts.json', 'videos.json', 'usage.jsonl']) {
   try {
     fs.chmodSync(path.join(DATA_DIR, f), 0o600);
@@ -188,6 +190,11 @@ const postText = (t) => (t.post_days_week >= 7 ? `${t.posts_per_day} posts a day
 
 /** The user's pack and its limits (tiers off: the env limits, no pack). */
 async function planOf(uid) {
+  if (trial.KINDS.length && (await isRestricted(uid))) {
+    // free trial account: one short video, no uploads, no posting (trial.js)
+    const T = trial.LIMITS;
+    return { tier: 'trial', trial: true, T, lim: (k) => T[k] ?? LIMITS[k] ?? Infinity, up: (what, test) => tiers.upsell('trial', what, test) };
+  }
   const tier = await tiers.tierOf(uid);
   const T = tier ? tiers.TIERS[tier] : null;
   return {
@@ -196,6 +203,25 @@ async function planOf(uid) {
     lim: (k) => T?.[k] ?? LIMITS[k] ?? Infinity,
     up: (what, test) => (tier ? tiers.upsell(tier, what, test) : ''),
   };
+}
+
+// free trial: one finished video per account (trial.js)
+const TRIAL_TOPUP = (process.env.TOPUP_URL ?? '').trim();
+/** For a trial account: reserve its one video (throws when already used); null for other accounts. */
+function trialVideo(P, uid) {
+  if (!P.trial) return null;
+  if (trial.videosLeft(uid) <= 0) {
+    throw new CreditError('The free trial video is already made (the trial includes one video). In one short line tell the user that more videos need a credit pack and give the link (no prices).');
+  }
+  return trial.startVideo(uid, 'The free trial video is already being made.');
+}
+/** The trial video is done: count it, take back the rest of the trial balance, and return a note for the agent. */
+async function trialDone(tv, uid) {
+  if (!tv) return undefined;
+  tv.ok();
+  await endTrial(uid).catch((err) => console.error(`[trial] ${uid}: could not end the trial balance: ${err.message}`));
+  return 'This was the free trial video, and the free trial is now used up. After giving the video, tell the user in one short line that more ' +
+    `videos and AI media need a credit pack${TRIAL_TOPUP ? `: ${TRIAL_TOPUP}` : ''} (no prices).`;
 }
 
 // ---------------------------------------------------------------- jobs: edits (FFmpeg, queued) and AI media
@@ -485,6 +511,9 @@ const tools = {
         ...(P.T?.posts_per_day ? { posts: postText(P.T), post_days_this_week: week } : {}),
         scheduled_posts: P.T ? P.T.schedule : true,
         priority_queue: Boolean(P.T?.priority),
+        ...(P.trial
+          ? { free_trial: { videos_left: trial.videosLeft(uid), longest_video_seconds: trial.SECONDS, ai_media: trial.KINDS, ai_video: false, ai_music: trial.KINDS.includes('music') } }
+          : {}),
       };
     },
   },
@@ -548,6 +577,7 @@ const tools = {
       const voice = a.voice_url ? mine(uid, a.voice_url, 'voice_url') : null;
       const out = path.join(mediaDir(uid), `edit-${Date.now()}-${crypto.randomBytes(3).toString('hex')}.mp4`);
       if (a.captions && !voice) throw new UserError('captions need voice_url (the captions are the voice-over words).');
+      const tv = trialVideo(P, uid);
       take(uid, 'edit', 1);
       if (nSfx) take(uid, 'sfx', nSfx);
       const job = startEdit(uid, 'edit', async (job) => {
@@ -575,13 +605,14 @@ const tools = {
           scenes, format: a.format, quality: a.quality, fade: a.fade, music, musicVolume: a.music_volume, voice, voiceStart: a.voice_start, words, out,
           work, signal: job.abort.signal, onProgress: (p) => (job.progress = p),
         });
-        const notes = [note, hdNote].filter(Boolean).join(' ');
+        const notes = [note, hdNote, await trialDone(tv, uid)].filter(Boolean).join(' ');
         return { ok: true, url: fileUrl(uid, r.file), seconds: r.seconds, size: `${r.width}x${r.height}`, ...(notes ? { note: notes } : {}) };
       }, total * (a.quality === '1080p' ? 1 : 0.55), Boolean(P.T?.priority));
       job.files = [...scenes.map((s) => s.file).filter(Boolean), music, voice].filter(Boolean);
       job.onFail = () => {
         take(uid, 'edit', -1);
         if (nSfx) take(uid, 'sfx', -nSfx);
+        tv?.fail();
       };
       return waitFor(job, a.wait_seconds, signal);
     },
@@ -675,17 +706,21 @@ const tools = {
       const { wait_seconds: _w, format: _f, quality: _q, ...spec } = a;
       const out = path.join(mediaDir(uid), `map-${Date.now()}-${crypto.randomBytes(3).toString('hex')}.mp4`);
       const est = mapvideo.estimateSeconds(a.seconds, w, h);
+      const tv = trialVideo(P, uid);
       take(uid, 'edit', 1);
       const job = startEdit(uid, 'map', async (job) => {
         const r = await mapvideo.render(spec, {
           out, w, h, work: path.join(DATA_DIR, 'tmp', `map-${job.id}`), signal: job.abort.signal,
           onProgress: (p) => (job.progress = p), timeoutMs: Math.max(600, est * 6) * 1000,
         });
-        const notes = [...(r.warnings || []), hdNote].filter(Boolean).join(' | ');
+        const notes = [...(r.warnings || []), hdNote, await trialDone(tv, uid)].filter(Boolean).join(' | ');
         return { ok: true, url: fileUrl(uid, out), seconds: r.seconds, size: `${w}x${h}`, data_years: r.data_years, ...(notes ? { note: notes } : {}) };
       }, est / RATE, Boolean(P.T?.priority));
       job.ownEstimate = true; // its time per unit is not that of make_video: keep it out of RATE
-      job.onFail = () => take(uid, 'edit', -1);
+      job.onFail = () => {
+        take(uid, 'edit', -1);
+        tv?.fail();
+      };
       return waitFor(job, a.wait_seconds, signal);
     },
   },
@@ -992,7 +1027,7 @@ const tools = {
     run: async (a, uid, signal) => {
       if (!media.VIDEO_MODELS.length) throw new UserError('Video is not set up on this server.');
       a.first_frame_url = fixedLink(uid, a.first_frame_url, 'first_frame_url');
-      await available(uid).then((left) => {
+      await available(uid, { kind: 'video' }).then((left) => {
         if (left <= 0) throw new UserError('Not enough credit for a video.');
       });
       const job = startMediaJob(
@@ -1197,7 +1232,7 @@ const tools = {
     description: "The user's remaining credit in USD (shared with chat).",
     schema: z.object({}),
     run: async (a, uid) => {
-      const left = await available(uid);
+      const left = await available(uid, { kind: 'status' });
       return { remaining_usd: left === Infinity ? null : +left.toFixed(4), pending_charges_usd: +pendingFor(uid).toFixed(4) };
     },
   },
