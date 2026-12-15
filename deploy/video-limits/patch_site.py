@@ -149,9 +149,9 @@ def main():
             print('NOT WRITTEN: some text was not found')
             sys.exit(1)
         for f, t in texts.items():
-            tmp = f + '.vl-tmp'
-            open(tmp, 'w', encoding='utf-8').write(t)
-            os.replace(tmp, f)
+            # write in place: pricing.html is a single-file bind mount
+            with open(f, 'r+', encoding='utf-8') as fh:
+                fh.seek(0); fh.write(t); fh.truncate()
         print('WRITTEN', ', '.join(texts))
 
 main()
