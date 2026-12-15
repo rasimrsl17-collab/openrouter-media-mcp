@@ -137,7 +137,11 @@ const own = (await S('make_video', { scenes: [{ color: '#101010', seconds: 1 }],
 const url = (await wait(S, own)).result.url;
 r = await S('social_post', { caption: 'x', media_urls: [url], account_ids: ['acc'] });
 assert.match(r.error, /Posting to social media is not in this pack.*Pro \(\$30\) pack has posting to 10 social networks \(1 post a day on 3 days a week\)/);
-ok('social posting: refused in Starter with the Pro upsell');
+r = await S('social_autopost', { action: 'on', account_ids: ['acc'], visibility: 'public' });
+assert.match(r.error, /Posting to social media is not in this pack/);
+r = await S('social_post', { caption: 'x', media_urls: [url], account_ids: ['acc'], auto: true });
+assert.match(r.error, /Auto-posting is off/);
+ok('social posting: refused in Starter with the Pro upsell (auto-posting cannot be switched on)');
 
 // Pro: 1 post a day on 3 days of a week (Mon-Sun, UTC); a cancelled post frees its day
 const proUrl = (await wait(P, await P('make_video', { scenes: [{ color: '#101010', seconds: 1 }], wait_seconds: 20 }))).result.url;

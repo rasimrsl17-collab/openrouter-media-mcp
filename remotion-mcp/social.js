@@ -58,26 +58,42 @@ export async function connectUrl(owner, platform) {
 const pending = new Map(); // token -> { owner, digest, at }
 const digestOf = (o) => crypto.createHash('sha256').update(JSON.stringify(o)).digest('hex');
 
-function buildPost(owner, p) {
+// Visibility: 'public' or 'only_me'. Only YouTube and TikTok have a private post; other platforms are always public.
+export const PRIVATE_PLATFORMS = ['youtube', 'tiktok', 'tiktok_business'];
+const privacyOf = (v) => (v === 'only_me' ? 'private' : 'public');
+
+/** Per-account settings. Sent as account_configurations: Post for Me answered HTTP 500 to any body with
+ *  platform_configurations since 2026-10-18 (DayMoonDevelopment/post-for-me#380); account_configurations works. */
+function accountConfigs(p, accounts) {
   const caption = p.caption.trim();
-  const body = {
-    caption,
+  const video = p.media_urls.some((u) => /\.mp4($|\?)/i.test(u));
+  const privacy_status = privacyOf(p.visibility);
+  const out = [];
+  for (const a of accounts) {
+    let c = null;
+    if (a.platform === 'youtube') c = { title: (p.title || caption.split('\n')[0]).slice(0, 100), privacy_status, made_for_kids: false };
+    else if (a.platform === 'tiktok' || a.platform === 'tiktok_business') c = { privacy_status, is_ai_generated: Boolean(p.ai_generated) };
+    else if (a.platform === 'instagram' && video) c = { placement: 'reels', share_to_feed: true };
+    if (c) out.push({ social_account_id: a.id, configuration: { localizations: null, ...c } });
+  }
+  return out;
+}
+
+function buildPost(owner, p, accounts) {
+  const configs = accountConfigs(p, accounts);
+  return {
+    caption: p.caption.trim(),
     social_accounts: p.account_ids,
     media: p.media_urls.map((url) => ({ url })),
     external_id: owner,
     ...(p.scheduled_at ? { scheduled_at: p.scheduled_at } : {}),
-    platform_configurations: {
-      youtube: { title: (p.title || caption.split('\n')[0]).slice(0, 100), privacy_status: 'public', made_for_kids: false },
-      tiktok: { privacy_status: 'public', is_ai_generated: Boolean(p.ai_generated) },
-      tiktok_business: { privacy_status: 'public', is_ai_generated: Boolean(p.ai_generated) },
-      ...(p.media_urls.some((u) => /\.mp4($|\?)/i.test(u)) ? { instagram: { placement: 'reels', share_to_feed: true } } : {}),
-    },
+    ...(configs.length ? { account_configurations: configs } : {}),
   };
-  return body;
 }
 
-/** Step 1 without confirm_token: checks everything, returns a preview and a token. Step 2 with the token: publishes. */
-export async function post(owner, p) {
+/** Step 1 without confirm_token: checks everything, returns a preview and a token. Step 2 with the token: publishes.
+ *  direct = true (auto-posting the user switched on earlier, checked by the caller): publishes at once, no preview. */
+export async function post(owner, p, { direct = false } = {}) {
   const mine = await listAccounts(owner);
   const byId = new Map(mine.map((a) => [a.id, a]));
   const bad = p.account_ids.filter((id) => !byId.has(id));
@@ -88,16 +104,24 @@ export async function post(owner, p) {
     );
   }
   if (p.scheduled_at && !(Date.parse(p.scheduled_at) > Date.now())) throw new SocialError('scheduled_at must be a future time (ISO 8601, e.g. 2026-12-03T09:00:00Z)');
-  const body = buildPost(owner, p);
-  const digest = digestOf(body);
   const accounts = p.account_ids.map((id) => byId.get(id));
+  if (p.visibility === 'only_me') {
+    const pub = accounts.filter((a) => !PRIVATE_PLATFORMS.includes(a.platform));
+    if (pub.length) throw new SocialError(`"Only me" exists only on YouTube and TikTok; these accounts always post publicly: ${pub.map((a) => `${a.platform} @${a.username}`).join(', ')}.`);
+  }
+  const body = buildPost(owner, p, accounts);
+  const digest = digestOf(body);
+  if (direct) {
+    const j = await api('POST', '/v1/social-posts', { body });
+    return { published: true, post_id: j.id, status: j.status, accounts, visibility: p.visibility || 'public' };
+  }
   if (!p.confirm_token) {
     for (const [t, v] of pending) if (Date.now() - v.at > 3600_000) pending.delete(t);
     const token = crypto.randomBytes(9).toString('hex');
     pending.set(token, { owner, digest, at: Date.now() });
     return {
       published: false,
-      preview: { caption: body.caption, media: p.media_urls, accounts, when: p.scheduled_at || 'now' },
+      preview: { caption: body.caption, media: p.media_urls, accounts, when: p.scheduled_at || 'now', visibility: p.visibility || 'public' },
       confirm_token: token,
       next:
         'NOT POSTED YET. Show this preview (caption, media, accounts, time) to the user and ask for a clear yes. ' +

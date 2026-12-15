@@ -186,6 +186,26 @@ function unlogPost(uid, id) {
   if (i >= 0) l[uid].splice(i, 1);
   savePostLog(l);
 }
+// Auto-posting: the user switches it on once (preview + yes), choosing accounts and visibility; after that
+// social_post with auto: true publishes to those accounts without a preview (for scheduled tasks, nobody there).
+const AUTOPOST = path.join(DATA_DIR, 'autopost.json');
+function autopostAll() {
+  try {
+    return JSON.parse(fs.readFileSync(AUTOPOST, 'utf8'));
+  } catch {
+    return {};
+  }
+}
+const autopostOf = (uid) => autopostAll()[userHash(uid)] || null;
+function setAutopost(uid, v) {
+  const all = autopostAll();
+  if (v) all[userHash(uid)] = v;
+  else delete all[userHash(uid)];
+  fs.writeFileSync(AUTOPOST + '.tmp', JSON.stringify(all), { mode: 0o600 });
+  fs.renameSync(AUTOPOST + '.tmp', AUTOPOST);
+}
+const autopostPending = new Map(); // token -> { uid, digest, at }
+
 const postText = (t) => (t.post_days_week >= 7 ? `${t.posts_per_day} posts a day, every day` : `${t.posts_per_day} post a day on ${t.post_days_week} days a week`);
 
 /** The user's pack and its limits (tiers off: the env limits, no pack). */
@@ -1061,8 +1081,9 @@ const tools = {
         social_post: {
           description:
             "Publish (or schedule) a post with the user's own video/pictures to the user's own connected accounts. " +
-            'ALWAYS two calls: the first (no confirm_token) returns a preview and confirm_token; show the preview to the user and ' +
-            'call again with the token ONLY after the user clearly says yes. Media must be links made in this chat (rendered video or AI media).',
+            'Two calls: the first (no confirm_token) returns a preview and confirm_token; show the preview to the user and ' +
+            'call again with the token ONLY after the user clearly says yes. Exception: auto: true publishes at once, but only when the user ' +
+            'switched auto-posting on (social_autopost) and the task asks to post. Media must be links made in this chat (rendered video or AI media).',
           schema: z.object({
             caption: z.string().min(1).max(2200),
             media_urls: z.array(z.string().url()).min(1).max(10),
@@ -1070,9 +1091,23 @@ const tools = {
             title: z.string().max(100).optional().describe('YouTube title; default: first line of the caption'),
             scheduled_at: z.string().optional().describe('ISO 8601 time to publish later; empty = now'),
             ai_generated: z.boolean().default(true).describe('mark the content as AI-generated where the platform supports it'),
+            visibility: z.enum(['public', 'only_me']).default('public').describe('only_me = private post (YouTube and TikTok only)'),
+            auto: z.boolean().default(false).describe(
+              'true = publish at once without preview, ONLY to the accounts of the auto-posting the user switched on (social_autopost); visibility comes from that setting',
+            ),
             confirm_token: z.string().max(40).optional(),
           }),
           run: async (a, uid) => {
+            let direct = false;
+            if (a.auto) {
+              const ap = autopostOf(uid);
+              if (!ap) throw new UserError('Auto-posting is off for this user, so nothing was posted. Leave the video link; the user can switch auto-posting on in a chat (social_autopost).');
+              const outside = a.account_ids.filter((id) => !ap.account_ids.includes(id));
+              if (outside.length) throw new UserError(`Auto-posting covers only these accounts: ${ap.account_ids.join(', ')}. Not covered: ${outside.join(', ')}.`);
+              a.visibility = ap.visibility;
+              delete a.confirm_token;
+              direct = true;
+            }
             const notMine = a.media_urls.filter((u) => !ownFile(uid, u));
             if (notMine.length) throw new UserError(`Only files made in this chat can be posted. Not found: ${notMine.join(', ')}`);
             a.media_urls = a.media_urls.map((u) => fileUrl(uid, localFile(uid, u)));
@@ -1087,14 +1122,14 @@ const tools = {
               const day = Number.isNaN(when.getTime()) ? new Date().toISOString().slice(0, 10) : when.toISOString().slice(0, 10);
               const why = postRoom(uid, P.T, day);
               if (why) throw new UserError(why + P.up((t) => postText(t), (t) => t.posts_per_day > P.T.posts_per_day || t.post_days_week > P.T.post_days_week));
-              if (!a.confirm_token) return social.post(userHash(uid), a);
-              const r = await social.post(userHash(uid), a);
+              if (!a.confirm_token && !direct) return social.post(userHash(uid), a);
+              const r = await social.post(userHash(uid), a, { direct });
               logPost(uid, day, r.post_id);
               return r;
             }
-            if (a.confirm_token) {
+            if (a.confirm_token || direct) {
               if (!take(uid, 'post', 0)) throw new UserError(`Daily limit of posts reached (${LIMITS.post}).`);
-              const r = await social.post(userHash(uid), a);
+              const r = await social.post(userHash(uid), a, { direct });
               take(uid, 'post', 1);
               return r;
             }
@@ -1105,6 +1140,60 @@ const tools = {
           description: 'Status of a post made with social_post, with the link of each published post or the error per account.',
           schema: z.object({ post_id: z.string() }),
           run: async (a, uid) => social.postStatus(userHash(uid), a.post_id),
+        },
+        social_autopost: {
+          description:
+            "Auto-posting for the user's scheduled tasks: status, switch on (accounts + visibility) or off. Switching on is TWO calls: " +
+            'the first returns a preview and confirm_token; show it and call again with the token ONLY after the user clearly says yes. ' +
+            'Ask the user which accounts and whether posts are public or only_me before switching on.',
+          schema: z.object({
+            action: z.enum(['status', 'on', 'off']),
+            account_ids: z.array(z.string().min(3).max(80)).max(10).optional().describe('for on: the user\'s connected account ids'),
+            visibility: z.enum(['public', 'only_me']).optional().describe('for on: public, or only_me (private; YouTube and TikTok only)'),
+            confirm_token: z.string().max(40).optional(),
+          }),
+          run: async (a, uid) => {
+            const cur = autopostOf(uid);
+            if (a.action === 'status') return { auto_posting: cur ? { on: true, account_ids: cur.account_ids, visibility: cur.visibility, since: cur.at } : { on: false } };
+            if (a.action === 'off') {
+              setAutopost(uid, null);
+              return { auto_posting: { on: false }, next: 'Tell the user auto-posting is off; scheduled tasks will make videos but not post them.' };
+            }
+            if (!a.account_ids?.length || !a.visibility) throw new UserError('Ask the user which connected accounts and which visibility (public or only_me), then call again.');
+            const P = await planOf(uid);
+            if (P.trial || (P.T && !P.T.posts_per_day))
+              throw new UserError('Posting to social media is not in this pack.' + P.up((t) => `posting to ${social.PLATFORMS.length} social networks (${postText(t)})`, (t) => t.posts_per_day > 0));
+            const mine = await social.listAccounts(userHash(uid));
+            const byId = new Map(mine.map((x) => [x.id, x]));
+            const bad = a.account_ids.filter((id) => !byId.has(id));
+            if (bad.length) throw new UserError(`Not this user's connected accounts: ${bad.join(', ')}. Connected: ${mine.map((x) => `${x.id} (${x.platform} @${x.username})`).join(', ') || 'none (use social_connect_account)'}`);
+            const accounts = a.account_ids.map((id) => byId.get(id));
+            if (a.visibility === 'only_me') {
+              const pub = accounts.filter((x) => !social.PRIVATE_PLATFORMS.includes(x.platform));
+              if (pub.length) throw new UserError(`"Only me" exists only on YouTube and TikTok; these accounts can only post publicly: ${pub.map((x) => `${x.platform} @${x.username}`).join(', ')}.`);
+            }
+            const v = { account_ids: [...a.account_ids].sort(), visibility: a.visibility };
+            const digest = crypto.createHash('sha256').update(JSON.stringify(v)).digest('hex');
+            if (!a.confirm_token) {
+              for (const [t, x] of autopostPending) if (Date.now() - x.at > 3600_000) autopostPending.delete(t);
+              const token = crypto.randomBytes(9).toString('hex');
+              autopostPending.set(token, { uid, digest, at: Date.now() });
+              return {
+                switched_on: false,
+                preview: { accounts, visibility: v.visibility, limits: P.T ? postText(P.T) : `${LIMITS.post} posts a day` },
+                confirm_token: token,
+                next:
+                  'NOT ON YET. Tell the user: from now on, scheduled tasks that ask to post will publish to these accounts with this visibility WITHOUT asking each time ' +
+                  '(within the pack limits); it can be switched off any time. Ask for a clear yes, then call again with the same accounts, visibility and this confirm_token.',
+              };
+            }
+            const ok = autopostPending.get(a.confirm_token);
+            if (!ok || ok.uid !== uid) throw new UserError('Unknown or expired confirm_token: call again without it for a new preview.');
+            if (ok.digest !== digest) throw new UserError('The accounts or visibility changed after the preview: call again without confirm_token.');
+            autopostPending.delete(a.confirm_token);
+            setAutopost(uid, { ...v, at: new Date().toISOString() });
+            return { auto_posting: { on: true, ...v }, next: 'Tell the user auto-posting is on, and that a scheduled task posts when its text asks to post (e.g. "...and post it").' };
+          },
         },
         social_scheduled: {
           description: "The user's posts that are scheduled for later (time, caption, accounts).",
