@@ -1,0 +1,35 @@
+{
+ "intro_lines": [
+  "Sən yaz.",
+  "Studio videonu hazırlasın."
+ ],
+ "intro_sub": "Bir mesaj yaz, hazır MP4 al.",
+ "you": "Sən",
+ "working": "Hazırlayır…",
+ "tag": "Studio-da hazırlanıb",
+ "scenes": [
+  {
+   "title": "Tarixi xəritə videosu",
+   "prompt": "Monqol imperiyasının necə böyüdüyünü xəritədə göstər",
+   "clip": "map_az.mp4",
+   "start": 0.5,
+   "seconds": 7
+  },
+  {
+   "title": "Reklam: AI şəkil, səs, subtitr",
+   "prompt": "Qəhvəxanam üçün 15 saniyəlik Instagram reklamı hazırla",
+   "clip": "ad_az.mp4",
+   "start": 6,
+   "seconds": 7
+  }
+ ],
+ "recap_title": "Və daha çox:",
+ "recap": [
+  "Uzun videodan subtitrli qısa kliplər",
+  "Sənin dilində səsləndirmə",
+  "Musiqi və 300+ səs effekti",
+  "9:16 · 16:9 · 1:1 · 4:5"
+ ],
+ "cta_sub": "Paketlər 10 dollardan. Abunə yoxdur.",
+ "cta_button": "İlk videonu yarat"
+}

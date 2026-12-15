@@ -1,0 +1,35 @@
+{
+ "intro_lines": [
+  "Sen yaz.",
+  "Studio videonu hazırlasın."
+ ],
+ "intro_sub": "Bir mesaj yaz, hazır MP4 al.",
+ "you": "Sen",
+ "working": "Hazırlıyor…",
+ "tag": "Studio'da hazırlandı",
+ "scenes": [
+  {
+   "title": "Tarih harita videosu",
+   "prompt": "Moğol İmparatorluğu'nun nasıl büyüdüğünü haritada göster",
+   "clip": "map_tr.mp4",
+   "start": 0.5,
+   "seconds": 7
+  },
+  {
+   "title": "Reklam: AI görsel, ses, altyazı",
+   "prompt": "Kafem için 15 saniyelik Instagram reklamı hazırla",
+   "clip": "ad_tr.mp4",
+   "start": 0,
+   "seconds": 7
+  }
+ ],
+ "recap_title": "Ve daha fazlası:",
+ "recap": [
+  "Uzun videodan altyazılı kısa klipler",
+  "Kendi dilinde seslendirme",
+  "Müzik ve 300+ ses efekti",
+  "9:16 · 16:9 · 1:1 · 4:5"
+ ],
+ "cta_sub": "Paketler 10 dolardan. Abonelik yok.",
+ "cta_button": "İlk videonu oluştur"
+}

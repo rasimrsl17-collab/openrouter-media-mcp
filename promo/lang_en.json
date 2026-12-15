@@ -1,0 +1,35 @@
+{
+ "intro_lines": [
+  "You write it.",
+  "Studio makes the video."
+ ],
+ "intro_sub": "One message in, a finished MP4 out.",
+ "you": "You",
+ "working": "Working on it…",
+ "tag": "Made in Studio",
+ "scenes": [
+  {
+   "title": "Historical map video",
+   "prompt": "Show how the Mongol Empire grew on a map",
+   "clip": "map_en.mp4",
+   "start": 0.5,
+   "seconds": 7
+  },
+  {
+   "title": "Ad: AI images, voice, captions",
+   "prompt": "Make a 15-second Instagram ad for my coffee shop",
+   "clip": "ad_en.mp4",
+   "start": 0,
+   "seconds": 7
+  }
+ ],
+ "recap_title": "And more:",
+ "recap": [
+  "Short captioned clips from long videos",
+  "Voice-over in your language",
+  "Music and 300+ sound effects",
+  "9:16 · 16:9 · 1:1 · 4:5"
+ ],
+ "cta_sub": "Packs from $10. No subscription.",
+ "cta_button": "Create your first video"
+}
