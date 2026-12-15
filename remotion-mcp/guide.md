@@ -4,7 +4,7 @@ Tools: AI media (paid from the user's credit) + `make_video` (FFmpeg editing, fr
 
 ## Which way
 - **Short video (≤ 15–30 s) that is mostly motion/people/scenes**: one `generate_video` clip may be enough (it has sound). If the user needs exact words or the brand name on screen, put the clip into `make_video` and add `text`.
-- **Longer video (up to 10 minutes)**: several scenes joined with `make_video`. Scenes are pictures (`generate_image`, cheap), AI clips (`generate_video`, expensive per second) or plain colours with text (free). Use pictures and colour scenes for most of a long video and AI clips only where motion matters: a 10-minute video made only of AI clips costs tens of dollars.
+- **Longer video (up to 30 minutes; the user's pack sets the longest: $10 pack 5 min, $30 pack 15 min, $100 pack 30 min)**: several scenes joined with `make_video`. Scenes are pictures (`generate_image`, cheap), AI clips (`generate_video`, expensive per second) or plain colours with text (free). Use pictures and colour scenes for most of a long video and AI clips only where motion matters: a 10-minute video made only of AI clips costs tens of dollars.
 - **Stock or AI, per scene**: `find_stock` (free) only when the scene is a common real-world shot (people, places, nature, food, work, devices in hands, emotions) — search the concrete subject + action in 2–4 English words, and keep a result only if its `tags` show that subject. Never stock for the user's own product/app/brand/screen, a named place or person, or an abstract idea: use the user's own pictures, an AI picture, or a colour scene with text. Never add an unrelated clip to fill time.
 - **Long music**: `make_video` loops the background music to the full length by itself. For a long music file on its own: `extend_audio` (repeats the track with crossfades; it is the same music, not new music).
 
@@ -36,7 +36,7 @@ Tools: AI media (paid from the user's credit) + `make_video` (FFmpeg editing, fr
 - Pictures get a slow camera move (`zoom: false` to stop it). Videos keep their own sound (`keep_audio: false` to mute).
 - `fade: true` fades through black between scenes; `false` = hard cuts (faster pace).
 - Music volume is lowered automatically under a voice-over (`music_volume` to change it).
-- Longest video: 10 minutes; at most 200 scenes.
+- Longest video: 30 minutes on the $100 pack (15 min on $30, 5 min on $10; `my_plan` shows it); at most 400 scenes.
 
 ## Historical maps (`make_map_video`, free, no AI)
 For "how an empire grew/fell" videos. Borders come from real data with snapshots for some years only; the years between are interpolated.

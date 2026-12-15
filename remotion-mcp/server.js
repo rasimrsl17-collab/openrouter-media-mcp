@@ -33,8 +33,8 @@ const DATA_DIR = path.resolve(env('DATA_DIR', '/data/remotion'));
 const PUBLIC = env('PUBLIC_BASE_URL', `http://localhost:${PORT}`).replace(/\/+$/, '');
 // one edit at a time uses all the CPU and finishes each video sooner than two sharing it
 const EDIT_PARALLEL = Number(env('EDIT_PARALLEL', '2')); // two lanes: a long job does not block everyone
-const MAX_SECONDS = Number(env('EDIT_MAX_SECONDS', '600')); // longest edited video / extended music (10 minutes)
-const MAX_SCENES = Number(env('EDIT_MAX_SCENES', '200'));
+const MAX_SECONDS = Number(env('EDIT_MAX_SECONDS', '1800')); // longest edited video / extended music (30 minutes; each pack has its own, tiers.js)
+const MAX_SCENES = Number(env('EDIT_MAX_SCENES', '400'));
 const MIN_FREE_MB = Number(env('MIN_FREE_MB', '600'));
 const WAIT_MAX = 240;
 const GUIDE = fs.readFileSync(path.join(HERE, 'guide.md'), 'utf8');
@@ -522,7 +522,7 @@ const tools = {
   make_video: {
     description:
       'Edit a video with FFmpeg (fast, no AI cost): scenes in order (pictures, AI clips, plain colours) with text on screen, ' +
-      'fade between scenes, background music (looped to the full length) and a voice-over. Up to 10 minutes. ' +
+      'fade between scenes, background music (looped to the full length) and a voice-over. Up to 30 minutes (the pack of the user sets the longest; my_plan shows it). ' +
       'Returns job_id: call job_status until done; the result has the mp4 link.',
     schema: z.object({
       scenes: z.array(scene).min(1).max(MAX_SCENES),
@@ -531,12 +531,12 @@ const tools = {
       music_url: z.string().url().optional(),
       music_volume: z.number().min(0).max(2).optional().describe('default 0.25 with a voice-over, else 0.8'),
       voice_url: z.string().url().optional(),
-      voice_start: z.number().min(0).max(600).default(0).describe('seconds from the start when the voice-over begins'),
+      voice_start: z.number().min(0).max(1800).default(0).describe('seconds from the start when the voice-over begins'),
       quality: z.enum(['720p', '1080p']).default('720p').describe('output size: 720p (fast, enough for social media); 1080p only if the user asked for 1080p'),
       captions: z.boolean().default(false)
         .describe('word-by-word captions of the voice-over (spoken word highlighted), only with voice_url and only if the user wants captions; then put scene text at the top'),
       captions_language: z.string().regex(/^[a-z]{2}$/).optional().describe('language of the voice-over, e.g. az, en, tr (better captions)'),
-      captions_text: z.string().max(20000).optional()
+      captions_text: z.string().max(40000).optional()
         .describe('the exact voice-over text, only for a voice NOT made with generate_speech (that one is known already); captions then show these words'),
       wait_seconds: z.number().int().min(0).max(WAIT_MAX).default(WAIT_MAX),
     }),
@@ -915,9 +915,9 @@ const tools = {
 
   extend_audio: {
     description:
-      'Make a longer track from music made in this chat by repeating it with soft crossfades (no AI cost), up to 10 minutes. ' +
+      'Make a longer track from music made in this chat by repeating it with soft crossfades (no AI cost), up to 30 minutes. ' +
       'make_video already loops music by itself; use this when the user wants a long music file.',
-    schema: z.object({ url: z.string().url(), seconds: z.number().min(5).max(600), wait_seconds: z.number().int().min(0).max(WAIT_MAX).default(WAIT_MAX) }),
+    schema: z.object({ url: z.string().url(), seconds: z.number().min(5).max(1800), wait_seconds: z.number().int().min(0).max(WAIT_MAX).default(WAIT_MAX) }),
     run: async (a, uid, signal) => {
       const file = mine(uid, a.url, 'url');
       const out = path.join(mediaDir(uid), `long-${Date.now()}-${crypto.randomBytes(3).toString('hex')}.mp3`);
@@ -997,7 +997,7 @@ const tools = {
   generate_speech: {
     description: 'Read text aloud with an AI voice (paid). Any language. Returns an audio link (voice_url of make_video); use get_media_info for its length.',
     schema: z.object({
-      text: z.string().min(1).max(12000).describe('long text (a long voice-over) is read in pieces and joined into one file'),
+      text: z.string().min(1).max(40000).describe('long text (a long voice-over, up to about 30 minutes) is read in pieces and joined into one file'),
       voice: z.string().max(80).optional().describe('Leave out for the default voice. Only a voice name the model lists; an unknown name is replaced by the default'),
       model: z.enum(media.TTS_MODELS.length ? media.TTS_MODELS : ['none']).optional(),
       say: z.array(z.object({ word: z.string().min(1).max(60), as: z.string().min(1).max(80) })).max(20).optional()

@@ -303,6 +303,8 @@ function settleSpeech(uid, m, genIds, held, chars) {
   });
 }
 
+const SPEECH_PARALLEL = Math.max(1, Number(env('SPEECH_PARALLEL', '4'))); // pieces of a long voice-over read at the same time
+
 /** Splits long text at sentence ends into pieces the speech services accept in one request. */
 function speechChunks(text, max = 1200) {
   const out = [];
@@ -380,11 +382,14 @@ export async function generateSpeech(uid, dir, { text: script, voice, model, say
       } else v = hit;
     }
     // long text (a long voice-over) in pieces, joined into one file
+    // the first piece alone (it settles the voice), then the rest a few at a time, kept in order
+    const pieces = speechChunks(text);
     const parts = [];
-    for (const piece of speechChunks(text)) {
-      const r = await speakOnce(m, piece, v);
-      v = r.body.voice || v;
-      parts.push(r);
+    const first = await speakOnce(m, pieces[0], v);
+    v = first.body.voice || v;
+    parts.push(first);
+    for (let i = 1; i < pieces.length; i += SPEECH_PARALLEL) {
+      parts.push(...(await Promise.all(pieces.slice(i, i + SPEECH_PARALLEL).map((piece) => speakOnce(m, piece, v)))));
     }
     charge(uid, cost * MARKUP, { direct: true }); // the hold becomes a charge now, corrected to the real cost below
     settleSpeech(uid, m, parts.map((p) => p.genId), cost, text.length);

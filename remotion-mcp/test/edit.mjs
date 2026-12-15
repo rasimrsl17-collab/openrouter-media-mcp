@@ -124,9 +124,9 @@ r = await call(A, 'make_video', { scenes: [{ url: url('alice', '../ledger.json')
 assert.ok(r.err, 'path trick refused');
 ok("another user's file, a foreign link and a path trick are refused");
 
-r = await call(A, 'make_video', { scenes: Array.from({ length: 11 }, () => ({ color: '#000000', seconds: 60 })) });
-assert.ok(r.err && /longest is 600 s/.test(r.err), r.err);
-ok('more than 10 minutes is refused');
+r = await call(A, 'make_video', { scenes: Array.from({ length: 4 }, () => ({ color: '#000000', seconds: 600 })) });
+assert.ok(r.err && /longest is 1800 s/.test(r.err), r.err);
+ok('more than 30 minutes is refused');
 
 r = await call(A, 'extend_audio', { url: url('alice', 'music-1.mp3'), seconds: 20, wait_seconds: 60 });
 j = await until(A, r.j);
