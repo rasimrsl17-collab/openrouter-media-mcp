@@ -26,6 +26,8 @@ pfm.get('/v1/social-accounts', (req, res) => {
   res.json({ data: accounts.filter((a) => !ext.length || ext.includes(a.external_id)), meta: {} });
 });
 pfm.post('/v1/social-posts', (req, res) => {
+  // like the real API since 2026-10-18 (post-for-me#380): platform_configurations -> HTTP 500
+  if ('platform_configurations' in req.body) return res.status(500).json({ message: 'Internal server error' });
   const id = `sp_${posts.size + 1}`;
   posts.set(id, { id, status: req.body.scheduled_at ? 'scheduled' : 'processed', ...req.body });
   res.json(posts.get(id));
@@ -140,5 +142,60 @@ const cx = await call(B, 'social_cancel_post', { post_id: bp.j.post_id });
 assert.equal(cx.j.cancelled, true);
 assert.equal((await call(B, 'social_scheduled', {})).j.posts.length, 0);
 ok('scheduled posts: listed per user, cancelled only by the owner, published ones refused');
+
+// ---- auto-posting (scheduled tasks)
+const C = await conn('carol');
+for (const pl of ['tiktok', 'youtube', 'instagram']) await call(C, 'social_connect_account', { platform: pl });
+const cAcc = (await call(C, 'social_accounts', {})).j.accounts;
+const cId = (pl) => cAcc.find((x) => x.platform === pl).id;
+const cStill = (await call(C, 'make_video', { scenes: [{ color: '#204020', seconds: 1 }], wait_seconds: 60 })).j.result.url;
+assert.deepEqual((await call(C, 'social_autopost', { action: 'status' })).j.auto_posting, { on: false });
+r = await call(C, 'social_post', { caption: 'auto', media_urls: [cStill], account_ids: [cId('tiktok')], auto: true });
+assert.ok(r.err && /Auto-posting is off/.test(r.err), r.err);
+const before = posts.size;
+ok('auto: true is refused while auto-posting is off');
+
+r = await call(C, 'social_autopost', { action: 'on', account_ids: [cId('tiktok'), cId('instagram')], visibility: 'only_me' });
+assert.ok(r.err && /only on YouTube and TikTok/.test(r.err), r.err);
+r = await call(C, 'social_autopost', { action: 'on', account_ids: [bAcc[0].id], visibility: 'public' });
+assert.ok(r.err && /Not this user's/.test(r.err), r.err);
+r = await call(C, 'social_autopost', { action: 'on', account_ids: [cId('tiktok'), cId('youtube')], visibility: 'only_me' });
+assert.equal(r.j.switched_on, false);
+const apTok = r.j.confirm_token;
+assert.equal((await call(C, 'social_autopost', { action: 'status' })).j.auto_posting.on, false);
+assert.ok((await call(C, 'social_autopost', { action: 'on', account_ids: [cId('tiktok')], visibility: 'only_me', confirm_token: apTok })).err, 'changed accounts need a new preview');
+assert.ok((await call(A, 'social_autopost', { action: 'on', account_ids: [cId('tiktok'), cId('youtube')], visibility: 'only_me', confirm_token: apTok })).err, 'another user cannot use the token');
+r = await call(C, 'social_autopost', { action: 'on', account_ids: [cId('youtube'), cId('tiktok')], visibility: 'only_me', confirm_token: apTok });
+assert.equal(r.j.auto_posting.on, true, JSON.stringify(r));
+assert.equal((await call(A, 'social_autopost', { action: 'status' })).j.auto_posting.on, false, 'alice unaffected');
+ok('switching on: own accounts only, only_me only on YouTube/TikTok, preview + yes, token bound to user and content');
+
+r = await call(C, 'social_post', { caption: 'Tarix: Otrar 1218', title: 'Otrar 1218', media_urls: [cStill], account_ids: [cId('tiktok'), cId('youtube')], auto: true, visibility: 'public' });
+assert.equal(r.j.published, true, JSON.stringify(r));
+const autoSent = posts.get(r.j.post_id);
+assert.equal(posts.size, before + 1);
+assert.ok(!('platform_configurations' in autoSent));
+const cfg = Object.fromEntries(autoSent.account_configurations.map((x) => [x.social_account_id, x.configuration]));
+assert.equal(cfg[cId('tiktok')].privacy_status, 'private');
+assert.equal(cfg[cId('youtube')].privacy_status, 'private', 'visibility comes from the setting, not the call');
+assert.equal(cfg[cId('youtube')].title, 'Otrar 1218');
+assert.equal(cfg[cId('tiktok')].is_ai_generated, true);
+ok('auto post published at once, private on YouTube and TikTok, per-account settings (no platform_configurations)');
+
+r = await call(C, 'social_post', { caption: 'x', media_urls: [cStill], account_ids: [cId('instagram')], auto: true });
+assert.ok(r.err && /covers only/.test(r.err), r.err);
+r = await call(C, 'social_post', { caption: 'x', media_urls: [stillUrl], account_ids: [cId('tiktok')], auto: true });
+assert.ok(r.err && /Only files made in this chat/.test(r.err), r.err);
+await call(C, 'social_post', { caption: 'two', media_urls: [cStill], account_ids: [cId('tiktok')], auto: true });
+r = await call(C, 'social_post', { caption: 'three', media_urls: [cStill], account_ids: [cId('tiktok')], auto: true });
+assert.ok(r.err && /Daily limit of posts/.test(r.err), r.err);
+ok('auto post: only covered accounts, only own files, daily limit still applies');
+
+const pv = await call(C, 'social_post', { caption: 'manual', media_urls: [cStill], account_ids: [cId('instagram')] });
+assert.equal(pv.j.published, false, 'without auto: preview as before');
+assert.equal((await call(C, 'social_autopost', { action: 'off' })).j.auto_posting.on, false);
+r = await call(C, 'social_post', { caption: 'x', media_urls: [cStill], account_ids: [cId('tiktok')], auto: true });
+assert.ok(r.err && /Auto-posting is off/.test(r.err), r.err);
+ok('manual posts still preview first; switching off stops auto posts');
 console.log('ALL SOCIAL CHECKS PASSED');
 process.exit(0);
