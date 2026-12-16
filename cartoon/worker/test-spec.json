@@ -1,0 +1,50 @@
+{
+ "title": "Worker test",
+ "language": "en",
+ "on_twos": true,
+ "cast": {
+  "sultan": {
+   "look": "conqueror",
+   "color": "#7a1f2b"
+  }
+ },
+ "army": {
+  "hat": "helmet"
+ },
+ "lines": [
+  {
+   "text": "In 1453, one chain across a harbor held back a whole empire.",
+   "mood": "hook",
+   "title": "1453",
+   "shots": [
+    {
+     "type": "city_aerial"
+    }
+   ]
+  },
+  {
+   "text": "So the young sultan did something nobody expected.",
+   "mood": "tense",
+   "shots": [
+    {
+     "type": "custom",
+     "fallback": "leader_camp",
+     "who": "sultan",
+     "code": "person('sultan', 0, 0, {expr: k < 0.5 ? 'stern' : 'grin'}); crowd('warrior', 0, -6, 6, 3); move([0,2,9],[0,1.6,6],[0,1.2,0],[0,1.4,0],34);"
+    }
+   ]
+  },
+  {
+   "text": "He dragged his ships over the hills, and the city fell.",
+   "mood": "battle",
+   "shots": [
+    {
+     "type": "charge"
+    },
+    {
+     "type": "gate_falls"
+    }
+   ]
+  }
+ ]
+}

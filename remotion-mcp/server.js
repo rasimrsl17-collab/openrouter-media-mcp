@@ -24,6 +24,7 @@ import { WebError, importMedia, readWebsite } from './web.js';
 import * as stock from './stock.js';
 import * as clips from './clips.js';
 import * as mapvideo from './mapvideo.js';
+import { cartoonTools, mountCartoon } from './cartoon.js';
 
 const HERE = path.dirname(new URL(import.meta.url).pathname);
 const env = (k, d) => (process.env[k] ?? '').trim() || d;
@@ -1272,6 +1273,7 @@ const tools = {
       }
     },
   },
+  ...cartoonTools,
 };
 
 // ---------------------------------------------------------------- MCP
@@ -1279,7 +1281,7 @@ const tools = {
 function buildServer(uid) {
   const server = new Server({ name: 'studio', version: '1.0.0' }, { capabilities: { tools: {} }, instructions: GUIDE });
   server.setRequestHandler(ListToolsRequestSchema, async () => ({
-    tools: Object.entries(tools).map(([name, t]) => ({
+    tools: Object.entries(tools).filter(([, t]) => !t.allow || t.allow(uid)).map(([name, t]) => ({
       name,
       description: t.description,
       inputSchema: z.toJSONSchema(t.schema, { io: 'input' }),
@@ -1288,7 +1290,7 @@ function buildServer(uid) {
   server.setRequestHandler(CallToolRequestSchema, async (req, extra) => {
     const t = tools[req.params.name];
     const fail = (text) => ({ isError: true, content: [{ type: 'text', text }] });
-    if (!t) return fail(`Unknown tool ${req.params.name}`);
+    if (!t || (t.allow && !t.allow(uid))) return fail(`Unknown tool ${req.params.name}`);
     if (!uid && req.params.name !== 'studio_guide') return fail('No user id: this tool works only inside a LibreChat chat.');
     const parsed = t.schema.safeParse(req.params.arguments || {});
     if (!parsed.success) return fail(`Invalid arguments: ${parsed.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`).join('; ')}`);
@@ -1320,6 +1322,7 @@ function userIdFrom(req) {
 const app = express();
 app.disable('x-powered-by');
 app.use(express.json({ limit: '2mb' }));
+mountCartoon(app, { dataDir: DATA_DIR, mediaDir, fileUrl }); // cartoon shorts rendered on the owner's PC
 
 app.get('/health', (_req, res) => res.json({ ok: true, ffmpeg: FFMPEG_OK, maps: MAPS_OK, running, queued: queue.length }));
 

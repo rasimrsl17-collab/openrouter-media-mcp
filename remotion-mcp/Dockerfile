@@ -26,7 +26,7 @@ ENV MAP_DATA_DIR=/opt/mapdata
 WORKDIR /app
 COPY package.json package-lock.json ./
 RUN npm ci --omit=dev --no-audit --no-fund
-COPY server.js budget.js grant-credit.mjs media.js prices.js egress.js social.js editor.js web.js stock.js clips.js tiers.js trial.js mapvideo.js guide.md ./
+COPY server.js budget.js grant-credit.mjs media.js prices.js egress.js social.js editor.js web.js stock.js clips.js tiers.js trial.js mapvideo.js cartoon.js cartoon-plan.mjs guide.md ./
 COPY mapvideo/render.py ./mapvideo/render.py
 COPY mapvideo/examples ./mapvideo/examples
 COPY sfx ./sfx

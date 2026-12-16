@@ -1,0 +1,6 @@
+# narration (Kokoro-82M, Apache-2.0) + music/SFX synthesis
+kokoro==0.9.4
+misaki[en]==0.9.4
+soundfile==0.14.0
+numpy==2.5.5
+scipy==1.18.1

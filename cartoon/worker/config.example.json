@@ -1,0 +1,8 @@
+{
+  "server": "https://velorafy.com/remotion",
+  "token": "put the worker token here (setup-windows.ps1 makes one)",
+  "concurrency": 2,
+  "scale": 1,
+  "gl": "angle",
+  "poll_seconds": 20
+}
