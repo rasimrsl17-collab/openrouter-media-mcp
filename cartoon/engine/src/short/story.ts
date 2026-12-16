@@ -461,7 +461,7 @@ export const stage = (id: number, f: number, cam: CamInfo): Stage => {
 // ---------------- custom shots (code written per video) ----------------
 /** Fixed spots in the world (metres, y up). Characters stand on y = 0 unless a spot says otherwise. */
 export const SPOTS: Record<string, V3> = {
-  town_gate: [0, 0, -8], town_inside: [6, 0, -40], town_wall_front: [20, 0, 4], road_mid: roadPt(0.5), camp: CAMP, steppe: [30, 0, 160],
+  town_gate: [0, 0, -8], town_inside: [0, 0, -21], town_wall_front: [20, 0, 4], road_mid: roadPt(0.5), camp: [CAMP[0], 0, CAMP[2] + 8], steppe: [30, 0, 160],
   palace_front: [CX, 0, PZ + 9], throne: [CX, 0.95, PZ + 2.45], capital_gate: [CX, 0, CAP[2] + 44], capital_inside: [CX + 20, 0, CAP[2] - 30], island: ISLAND,
 };
 export type CustomCam = { pos: V3; look: V3; fov?: number; roll?: number };
@@ -478,7 +478,7 @@ const compileCustom = (code: string): CustomFn | null => {
   if (checkCustomCode(code)) return null;
   try {
     // eslint-disable-next-line no-new-func
-    return new Function("api", `"use strict"; const {f,k,sec,t,ease,lerp,mix,spots,road,cam,move,person,crowd,rider,riders,camel,camels,sheep,puff,burst,flash} = api;\n${code}`) as CustomFn;
+    return new Function("api", `"use strict"; const {f,k,sec,t,ease,lerp,mix,spots,road,cam,view,move,person,crowd,rider,riders,camel,camels,sheep,puff,burst,flash} = api;\n${code}`) as CustomFn;
   } catch {
     return null;
   }
@@ -500,6 +500,7 @@ const runCustom = (s: ShotDef, f: number, c: Ctx | null): Cam | null => {
   const api = {
     f, k, sec, t, ease, lerp: (a: number, b: number, x: number) => a + (b - a) * x, mix: (a: V3, b: V3, x: number) => L3(v3(a, [0, 0, 0]), v3(b, [0, 0, 0]), x),
     spots: SPOTS, road: (x: number, off = 0) => roadPt(num(x, 0.5), num(off)),
+    view: (name: string, dist = 9, h = 2.2, side = 0, fov = 38) => { const p = SPOTS[String(name)] || SPOTS.town_gate, d = Math.max(4, Math.min(name === "town_inside" ? 6 : 14, num(dist, 9))); camOut = { pos: [p[0] + num(side), p[1] + Math.max(1, Math.min(8, num(h, 2.2))), p[2] + d], look: [p[0], p[1] + 1.2, p[2]], fov: Math.max(15, Math.min(70, num(fov, 38))), roll: 0 }; },
     cam: (pos: V3, look: V3, fov = 38) => { camOut = { pos: v3(pos, [0, 2, 10]), look: v3(look, [0, 1, 0]), fov: Math.max(15, Math.min(70, num(fov, 38))), roll: 0 }; },
     move: (p0: V3, p1: V3, l0: V3, l1: V3, fov = 38) => { camOut = mv(s, f, v3(p0, [0, 2, 10]), v3(p1, [0, 2, 10]), v3(l0, [0, 1, 0]), v3(l1, [0, 1, 0]), Math.max(15, Math.min(70, num(fov, 38)))); },
     person: (role: string, x: number, z: number, o: { expr?: Expr; sit?: boolean; y?: number; walk?: [number, number]; prop?: "chest" | "point"; look?: number; facing?: -1 | 0 | 1 } = {}) => {

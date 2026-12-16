@@ -47,11 +47,16 @@ function reclaim(list) {
 
 // ---------------------------------------------------------------- worker routes
 
+const sha256 = (x) => crypto.createHash('sha256').update(String(x)).digest('hex');
+const sameHex = (a, b) => typeof a === 'string' && typeof b === 'string' && a.length === b.length && crypto.timingSafeEqual(Buffer.from(a), Buffer.from(b));
+// worker token hash: from the env, or the file the one-time setup link writes
+const tokenSha = () => TOKEN_SHA || (() => { try { return fs.readFileSync(path.join(DIR, 'worker-token.sha256'), 'utf8').trim().toLowerCase(); } catch { return ''; } })();
 function workerAuth(req, res, next) {
   const m = /^Bearer\s+(\S{20,200})$/.exec(String(req.get('authorization') || ''));
-  if (!TOKEN_SHA || !m) return res.status(401).send('unauthorized');
-  const got = Buffer.from(crypto.createHash('sha256').update(m[1]).digest('hex'));
-  const want = Buffer.from(TOKEN_SHA);
+  const TOKEN = tokenSha();
+  if (!TOKEN || !m) return res.status(401).send('unauthorized');
+  const got = Buffer.from(sha256(m[1]));
+  const want = Buffer.from(TOKEN);
   if (got.length !== want.length || !crypto.timingSafeEqual(got, want)) return res.status(401).send('unauthorized');
   lastPoll = Date.now();
   next();
@@ -67,6 +72,25 @@ export function mountCartoon(app, { dataDir, mediaDir, fileUrl }) {
   fs.mkdirSync(DIR, { recursive: true, mode: 0o700 });
   JOBS_FILE = path.join(DIR, 'jobs.json');
   STATS_FILE = path.join(DIR, 'stats.json');
+
+  // one-time setup link for the render PC: setup.json {sha (of the code), expires} is written on the server by the owner's admin.
+  // GET .../package.tar.gz serves the worker package; POST .../token makes the worker token once, keeps only its hash and ends the link.
+  const setupOk = (code) => {
+    const st = read(path.join(DIR, 'setup.json'), null);
+    return Boolean(st && /^[A-Za-z0-9_-]{24,100}$/.test(String(code)) && Date.now() < Number(st.expires) && sameHex(sha256(code), String(st.sha)));
+  };
+  app.get('/cartoon/worker/setup/:code/package.tar.gz', (req, res) => {
+    const f = path.join(DIR, 'worker-package.tar.gz');
+    if (!setupOk(req.params.code) || !fs.existsSync(f)) return res.status(404).send('not found');
+    res.set('Content-Type', 'application/gzip'); fs.createReadStream(f).pipe(res);
+  });
+  app.post('/cartoon/worker/setup/:code/token', (req, res) => {
+    if (!setupOk(req.params.code)) return res.status(404).send('not found');
+    const token = crypto.randomBytes(32).toString('hex');
+    fs.writeFileSync(path.join(DIR, 'worker-token.sha256'), sha256(token), { mode: 0o600 });
+    fs.rmSync(path.join(DIR, 'setup.json'), { force: true });
+    res.set('Cache-Control', 'no-store').type('text/plain').send(token);
+  });
 
   app.get('/cartoon/worker/next', workerAuth, (req, res) => {
     const list = reclaim(jobs());
@@ -167,7 +191,7 @@ Ready shot types (the world is one Central-Asian/Middle-Eastern medieval map: a 
 hook_gate (noble at the town gate with a chest of coins, guards) | gate_closeup (close on the noble at the gate) | caravan_road (camel caravan on the road) | caravan_arrives (caravan stops at the walls, merchants, noble) | arrest (guards seize the merchants) | aftermath (empty gate after) | leader_camp (leader at his tent camp on the steppe) | riders_depart (riders leave the camp) | throne (ruler on his throne, wide) | throne_close (close on the ruler) | throne_visitors (envoys before the ruler) | sent_back (envoys sent away humiliated) | city_aerial (high view over the city) | herders (shepherds and sheep on the steppe) | charge (cavalry charge) | siege (army around the walls) | gate_falls (the town gate breaks) | town_burning (smoke over the town, evening) | city_conquered (flags over the captured city, evening) | alone_island (ruler alone on an island) | custom (your own short scene code).
 Cast: define characters once in "cast" (look = ruler|conqueror|noble|merchant|guard|warrior|envoy|commoner, optional color/hat/beard) and use their id in "who"/"other". "army" sets the soldiers' hat and colours.
 custom shots: "code" is the body of a JS function run every frame. Available: f (frame), k (0..1 through the shot), sec, t, ease(x), lerp(a,b,x), mix(p0,p1,x), spots.{town_gate,town_inside,town_wall_front,road_mid,camp,steppe,palace_front,throne,capital_gate,capital_inside,island} ([x,y,z]), road(x0to1,offset).
-Camera (required): cam([x,y,z] position, [x,y,z] look-at, fov) or move(p0,p1,look0,look1,fov) for a move through the shot. People: person(roleOrCastId,x,z,{expr,sit,walk:[dx,dz],prop:'chest'|'point',facing}), crowd(role,x,z,n,spread,expr), rider(role,x,z,[dx,dz],gallop0to1), riders(role,x,z,n,[dx,dz],speed), camel(x,z,[dx,dz]), camels(x,z,n,[dx,dz]), sheep(x,z,n,spread), puff(x,y,z,size), burst(x,y,z,size). Positions are metres; people are ~2 m tall; y is up, the camera usually 1.5-3 m high and 5-12 m away. Put the main character nearest the camera and crowds behind (larger z away from the camera when it looks toward -z).
+Camera (required): view(spotName, dist=9, height=2.2, sideOffset=0, fov=38) is the safe choice: it stands south of the spot (+z) and looks at it (town_inside is a narrow street: at most 6 m). Or cam([x,y,z] position, [x,y,z] look-at, fov) / move(p0,p1,look0,look1,fov); then keep the camera at the spot's +z side, 6-10 m away (other sides can be inside walls or buildings). People: person(roleOrCastId,x,z,{expr,sit,walk:[dx,dz],prop:'chest'|'point',facing}), crowd(role,x,z,n,spread,expr), rider(role,x,z,[dx,dz],gallop0to1), riders(role,x,z,n,[dx,dz],speed), camel(x,z,[dx,dz]), camels(x,z,n,[dx,dz]), sheep(x,z,n,spread), puff(x,y,z,size), burst(x,y,z,size). Positions are metres; people are ~2 m tall; y is up, the camera usually 1.5-3 m high and 5-12 m away. Keep the main character within 2 m of the spot so it stays in frame. Put the main character nearest the camera and crowds behind (larger z away from the camera when it looks toward -z).
 Example: const g = spots.town_gate; person('king', g[0], g[2]+2, {expr: k<0.5?'stern':'grin'}); crowd('commoner', g[0], g[2]-4, 6, 3); move([g[0],2,g[2]+10],[g[0],1.7,g[2]+7],[g[0],1.3,g[2]],[g[0],1.4,g[2]],34);
 No other globals (no window, fetch, eval, loops over 1000 steps). Always give a "fallback" ready type. Prefer ready types; use custom only when no ready type fits. Never show code to the user.`;
 

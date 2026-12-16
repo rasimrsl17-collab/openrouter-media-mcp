@@ -22,6 +22,23 @@ if [ "${1:-}" = "--token" ]; then
   [[ "${2:-}" =~ ^[0-9a-f]{64}$ ]] || { echo "need a 64-hex sha256"; exit 1; }
   setenv CARTOON_WORKER_TOKEN_SHA256 "$2"; run remotion-mcp:cartoon; healthy && echo "TOKEN SET, healthy"; exit 0
 fi
+if [ "${1:-}" = "--update" ]; then  # new code: rebuild the image from the branch and restart (env and nginx stay)
+  cd $REPO && git fetch -q origin && git checkout -q claude/cartoon-render && git pull -q --ff-only
+  docker build -q -t remotion-mcp:cartoon $REPO/remotion-mcp && run remotion-mcp:cartoon
+  if healthy; then echo "UPDATED, healthy"; else echo "NOT HEALTHY, going back"; run remotion-mcp:before-cartoon; fi; exit 0
+fi
+if [ "${1:-}" = "--package" ]; then  # worker package for the PC, served only through the one-time setup link
+  cd $REPO && git fetch -q origin && git checkout -q claude/cartoon-render && git pull -q --ff-only
+  git archive --format=tar.gz -o /tmp/worker-package.tar.gz HEAD cartoon remotion-mcp/cartoon-plan.mjs
+  docker exec $NAME mkdir -p /data/remotion/cartoon && docker cp /tmp/worker-package.tar.gz $NAME:/data/remotion/cartoon/worker-package.tar.gz
+  rm -f /tmp/worker-package.tar.gz; echo "PACKAGE READY $(git rev-parse --short HEAD)"; exit 0
+fi
+if [ "${1:-}" = "--setup" ]; then  # one-time setup link: give the SHA-256 of the code, not the code; valid N hours (default 48)
+  [[ "${2:-}" =~ ^[0-9a-f]{64}$ ]] || { echo "need a 64-hex sha256"; exit 1; }
+  EXP=$(( ($(date +%s) + ${3:-48} * 3600) * 1000 ))
+  docker exec $NAME node -e "require('fs').writeFileSync('/data/remotion/cartoon/setup.json', JSON.stringify({sha:'$2',expires:$EXP}), {mode:0o600})"
+  echo "SETUP LINK ON until $(date -d @$(( EXP / 1000 )) -u +%F' '%H:%MZ)"; exit 0
+fi
 USERS="${1:?librechat user id}"; SHA="${2:-}"
 
 mkdir -p $BK && chmod 700 $BK

@@ -15,7 +15,7 @@ export function checkCustom(code) {
   const m = code.match(BANNED);
   if (m) return `"${m[1]}" is not allowed`;
   const spots = Object.fromEntries(SPOT_KEYS.map((k, i) => [k, [i * 10, 0, -i * 10]]));
-  const src = `"use strict"; const {f,k,sec,t,ease,lerp,mix,spots,road,cam,move,person,crowd,rider,riders,camel,camels,sheep,puff,burst,flash} = api;\n${code}`;
+  const src = `"use strict"; const {f,k,sec,t,ease,lerp,mix,spots,road,cam,view,move,person,crowd,rider,riders,camel,camels,sheep,puff,burst,flash} = api;\n${code}`;
   let fn;
   try { fn = vm.runInNewContext(`(function(api){${src}\n})`, {}, { timeout: 200 }); } catch (e) { return "does not compile: " + String(e.message || e).slice(0, 200); }
   for (const k of [0, 0.37, 0.5, 0.83, 1]) {
@@ -23,7 +23,7 @@ export function checkCustom(code) {
     const api = {
       f: Math.round(k * 120), k, sec: k * 4, t: 10 + k * 4, ease: (x) => x, lerp: (a, b, x) => a + (b - a) * x,
       mix: (a, b, x) => [0, 1, 2].map((i) => a[i] + (b[i] - a[i]) * x), spots, road: () => [0, 0, 0],
-      cam: () => { camSet = true; }, move: () => { camSet = true; },
+      cam: () => { camSet = true; }, view: () => { camSet = true; }, move: () => { camSet = true; },
       person() {}, crowd() {}, rider() {}, riders() {}, camel() {}, camels() {}, sheep() {}, puff() {}, burst() {}, flash() {},
     };
     try {
