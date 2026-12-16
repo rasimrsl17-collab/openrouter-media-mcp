@@ -2,8 +2,9 @@
 # Installs (winget): Node.js 22 LTS, Git, Python 3.12, FFmpeg. Then npm packages, a Python venv with the free voice,
 # and the worker's job token: with -SetupCode it is fetched once from the server's one-time setup link and written
 # straight into worker\config.json (never printed); without it a token is made here and only its SHA-256 is printed.
-param([string]$SetupCode = "", [string]$Server = "https://velorafy.com/remotion")
+param([string]$SetupCode = "", [string]$SetupCodeFile = "", [string]$Server = "https://velorafy.com/remotion")
 $ErrorActionPreference = "Stop"
+if (-not $SetupCode -and $SetupCodeFile -and (Test-Path $SetupCodeFile)) { $SetupCode = (Get-Content $SetupCodeFile -Raw).Trim() }
 $here = Split-Path -Parent $MyInvocation.MyCommand.Path
 Set-Location $here
 
@@ -37,6 +38,7 @@ if ($SetupCode -and -not (Test-Path "worker\config.json")) {
   $cfg.token = $token; $cfg.server = $Server
   $cfg | ConvertTo-Json | Set-Content worker\config.json -Encoding utf8
   Remove-Variable token
+  if ($SetupCodeFile -and (Test-Path $SetupCodeFile)) { Remove-Item $SetupCodeFile -Force }
   Write-Host "Worker token saved in worker\config.json (the setup link is now used up)."
 } elseif (-not (Test-Path "worker\config.json")) {
   $bytes = New-Object byte[] 32; [System.Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($bytes)

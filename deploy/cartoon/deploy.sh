@@ -33,6 +33,13 @@ if [ "${1:-}" = "--package" ]; then  # worker package for the PC, served only th
   docker exec $NAME mkdir -p /data/remotion/cartoon && docker cp /tmp/worker-package.tar.gz $NAME:/data/remotion/cartoon/worker-package.tar.gz
   rm -f /tmp/worker-package.tar.gz; echo "PACKAGE READY $(git rev-parse --short HEAD)"; exit 0
 fi
+if [ "${1:-}" = "--setup-new" ]; then  # makes a one-time setup code here, keeps only its hash, prints the code once (for the owner)
+  CODE=$(openssl rand -base64 30 | tr '+/' '-_' | tr -d '=\n'); EXP=$(( ($(date +%s) + ${2:-48} * 3600) * 1000 ))
+  SHA=$(printf %s "$CODE" | sha256sum | cut -c1-64)
+  docker exec $NAME node -e "require('fs').writeFileSync('/data/remotion/cartoon/setup.json', JSON.stringify({sha:'$SHA',expires:$EXP}), {mode:0o600})"
+  echo "One-time setup code (works once, until $(date -d @$(( EXP / 1000 )) -u +%F' '%H:%MZ)):"; echo "$CODE"; exit 0
+fi
+if [ "${1:-}" = "--setup-off" ]; then docker exec $NAME rm -f /data/remotion/cartoon/setup.json; echo "SETUP LINK OFF"; exit 0; fi
 if [ "${1:-}" = "--setup" ]; then  # one-time setup link: give the SHA-256 of the code, not the code; valid N hours (default 48)
   [[ "${2:-}" =~ ^[0-9a-f]{64}$ ]] || { echo "need a 64-hex sha256"; exit 1; }
   EXP=$(( ($(date +%s) + ${3:-48} * 3600) * 1000 ))
