@@ -15,7 +15,7 @@ if MD == "torch":
     from kokoro import KPipeline
     pipe = KPipeline(lang_code=VOICE[0], device="cuda" if torch.cuda.is_available() else "cpu")
     def synth(text):
-        parts = [np.asarray(r.audio, dtype=np.float32) for r in pipe(text, voice=VOICE, speed=SPEED, split_pattern=None)]
+        parts = [(r.audio.detach().cpu().numpy() if hasattr(r.audio, "cpu") else np.asarray(r.audio)).astype(np.float32) for r in pipe(text, voice=VOICE, speed=SPEED) if r.audio is not None]
         return np.concatenate(parts), 24000
 else:
     from kokoro_onnx import Kokoro
