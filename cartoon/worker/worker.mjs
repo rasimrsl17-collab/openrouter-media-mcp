@@ -24,6 +24,9 @@ const JOBS = path.resolve(CFG.work_dir || path.join(HERE, "..", "jobs"));
 const GL = process.env.GL || CFG.gl || (process.platform === "win32" ? "angle" : "swangle");
 const CONC = Number(process.env.CARTOON_CONCURRENCY || CFG.concurrency || 2);
 const SCALE = Number(process.env.CARTOON_SCALE || CFG.scale || 1); // 1 = 1080x1920
+// Windows laptops with two GPUs (Intel + NVIDIA): make Chrome's ANGLE use Direct3D 11 on the high-performance GPU.
+// config.json "chrome_flags" adds to or overrides these (false removes one), e.g. { "use-adapter-luid": "..." }.
+const CHROME_FLAGS = { ...(process.platform === "win32" ? { "use-angle": "d3d11", "force_high_performance_gpu": true, "ignore-gpu-blocklist": true } : {}), ...(CFG.chrome_flags || {}) };
 const POLL = Number(CFG.poll_seconds || 20) * 1000;
 const TTS = process.env.CARTOON_TTS || path.join(HERE, "tts.py");
 const args = process.argv.slice(2);
@@ -78,9 +81,9 @@ async function renderJob(id, spec) {
   await run(PY, [path.join(HERE, "audio", "score.py"), dir]);
 
   await progress(id, "render", 15);
-  log(id, `render ${plan.total} frames (${(plan.total / 30).toFixed(1)} s), gl=${GL}, concurrency=${CONC}...`);
+  log(id, `render ${plan.total} frames (${(plan.total / 30).toFixed(1)} s), gl=${GL}, flags=${JSON.stringify(CHROME_FLAGS)}, concurrency=${CONC}...`);
   const url = await engine();
-  const chromiumOptions = { gl: GL };
+  const chromiumOptions = { gl: GL, flags: CHROME_FLAGS };
   const browserExecutable = process.env.CHROME || null;
   const comp = spec.on_twos ? "Short15" : "Short";
   const inputProps = { plan };
