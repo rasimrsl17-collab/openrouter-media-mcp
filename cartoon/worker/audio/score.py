@@ -10,9 +10,9 @@ from dsp import SR, ns, tt, rng, lp, bp, st, pan, place, dbg, read_wav, write_wa
 from instruments import m2f, pluck, pad, timpani, snare, cymbal, brass, glock
 
 J = sys.argv[1]
-timing = json.load(open(os.path.join(J, "timing.json")))
-plan = json.load(open(os.path.join(J, "plan.json")))
-lines = json.load(open(os.path.join(J, "lines.json")))  # [{mood, s, e}]
+timing = json.load(open(os.path.join(J, "timing.json"), encoding="utf-8"))
+plan = json.load(open(os.path.join(J, "plan.json"), encoding="utf-8"))
+lines = json.load(open(os.path.join(J, "lines.json"), encoding="utf-8"))  # [{mood, s, e}]
 fps = plan.get("fps", 30)
 DUR = plan["total"] / fps
 N = ns(DUR)

@@ -37,7 +37,7 @@ const api = async (method, p, body, headers = {}) => {
 };
 const progress = (id, stage, pct) => id && !id.startsWith("local-") && api("POST", `/cartoon/worker/${id}/progress`, JSON.stringify({ stage, pct }), { "Content-Type": "application/json" }).catch((e) => log("progress:", e.message));
 const run = (cmd, a, opts = {}) => new Promise((res, rej) => {
-  const p = spawn(cmd, a, { stdio: ["ignore", "pipe", "pipe"], ...opts });
+  const p = spawn(cmd, a, { stdio: ["ignore", "pipe", "pipe"], ...opts, env: { ...process.env, PYTHONUTF8: "1", PYTHONIOENCODING: "utf-8", ...(opts.env || {}) } });
   let out = "", err = "";
   p.stdout.on("data", (d) => (out += d));
   p.stderr.on("data", (d) => (err += d));

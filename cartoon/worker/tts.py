@@ -106,7 +106,7 @@ def main():
     peak = float(np.max(np.abs(v))) or 1.0
     v = (v / peak * 0.89).astype(np.float32)
     sf.write(os.path.join(out, "voice.wav"), v, SR, subtype="PCM_16")
-    json.dump({"lines": lines, "words": words, "seconds": round(len(v) / SR, 3), "voice": voice, "device": dev}, open(os.path.join(out, "timing.json"), "w"))
+    json.dump({"lines": lines, "words": words, "seconds": round(len(v) / SR, 3), "voice": voice, "device": dev}, open(os.path.join(out, "timing.json"), "w", encoding="utf-8"))
     print("RESULT", json.dumps({"seconds": round(len(v) / SR, 2), "lines": len(lines), "device": dev}))
 
 
