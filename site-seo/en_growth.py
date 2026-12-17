@@ -305,7 +305,7 @@ VEL = {
     "res": "720p on Starter, 1080p on Pro and Business",
     "ai": "AI video, AI images, AI voice and AI music from one shared credit",
     "clips": "Long video to short clips: videos up to 30, 60 or 90 min by pack",
-    "extra": "Word-by-word captions, stock library, 312 sound effects, thumbnails and map animations without using AI credit",
+    "extra": "Word-by-word captions, stock library, 312 sound effects and a thumbnail maker without using AI credit",
     "post": "Posting and scheduling to social accounts on Pro and Business",
     "chat": "Includes a chat workspace with many AI models",
 }
