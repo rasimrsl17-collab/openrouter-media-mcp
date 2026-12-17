@@ -31,7 +31,7 @@ const args = process.argv.slice(2);
 const log = (...a) => console.log(new Date().toISOString().slice(11, 19), ...a);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const api = async (method, p, body, headers = {}) => {
-  const r = await fetch(SERVER + p, { method, body, headers: { Authorization: `Bearer ${TOKEN}`, ...headers }, duplex: body && typeof body !== "string" ? "half" : undefined });
+  const r = await fetch(SERVER + p, { method, body, signal: method === "GET" ? AbortSignal.timeout(60000) : undefined, headers: { Authorization: `Bearer ${TOKEN}`, ...headers }, duplex: body && typeof body !== "string" ? "half" : undefined });
   if (!r.ok && r.status !== 204) throw new Error(`${method} ${p}: HTTP ${r.status} ${(await r.text()).slice(0, 200)}`);
   return r;
 };
@@ -131,9 +131,22 @@ if (args[0] === "--local") {
 }
 if (!TOKEN) { console.error("No token: put it in config.json (\"token\")."); process.exit(1); }
 log("worker started, server", SERVER);
+// network errors are retried with a growing pause (20 s .. 5 min); the window says when the server answers again
+let fails = 0, lastBeat = 0;
+const why = (e) => [e.message, e.cause?.code, e.cause?.message].filter(Boolean).join(" / ");
 for (;;) {
   let had = false;
-  try { had = await once(); } catch (e) { log("poll:", e.message); }
+  try {
+    had = await once();
+    if (fails) log(`server reachable again (after ${fails} failed ${fails === 1 ? "try" : "tries"})`);
+    fails = 0;
+    if (Date.now() - lastBeat > 30 * 60000) { lastBeat = Date.now(); log("online, waiting for jobs"); }
+  } catch (e) {
+    fails++;
+    log(`poll failed (${fails}): ${why(e)}; retrying in ${Math.min(300, POLL / 1000 * fails)} s`);
+    if (/HTTP 401/.test(e.message)) log("the server refused the worker token: run setup again with a new one-time code");
+  }
   if (args.includes("--once")) break;
-  if (!had) await sleep(POLL);
+  if (fails) await sleep(Math.min(300000, POLL * fails));
+  else if (!had) await sleep(POLL);
 }
