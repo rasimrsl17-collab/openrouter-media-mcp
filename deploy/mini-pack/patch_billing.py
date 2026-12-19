@@ -31,8 +31,9 @@ PLANS = {'''
 S('main.py', 'PLANS = {', MINI_CONST)
 S('main.py', '"usd": 100, "credit": 70.00},\n}', '"usd": 100, "credit": 70.00},\n    "1":   {"price": "", "usd": 1,   "credit": MINI_CREDIT, "mini": True},\n}')
 S('main.py', '        line_items=[{"price": p["price"], "quantity": 1}],\n',
-  '        line_items=[_mini_item() if p.get("mini") else {"price": p["price"], "quantity": 1}],\n'
-  '        **({"custom_text": {"submit": {"message": MINI_NOTE}}} if p.get("mini") else {}),\n')
+  '        line_items=[_mini_item() if p.get("mini") else {"price": p["price"], "quantity": 1}],\n')
+S('main.py', '        custom_text={"terms_of_service_acceptance": {',
+  '        custom_text={**({"submit": {"message": MINI_NOTE}} if p.get("mini") else {}), "terms_of_service_acceptance": {')
 S('main.py', '    models = [] if total > 0 else [FREE_MODEL]\n', '    models = _models_for(uid)\n')
 S('main.py', '            paid = paid_users()\n', '            paid = paid_users()\n            try:\n                _mini_caps()\n            except Exception as e:\n                log.error("mini xetasi: %s", e)\n')
 S('main.py', '    tier = "business" if total >= 69.99 else "pro" if total >= 16.99 else "starter"\n', '    tier = _tier_for(uid)\n')
