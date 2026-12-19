@@ -196,7 +196,7 @@ Example: const g = spots.town_gate; person('king', g[0], g[2]+2, {expr: k<0.5?'s
 No other globals (no window, fetch, eval, loops over 1000 steps). Always give a "fallback" ready type. Prefer ready types; use custom only when no ready type fits. Never show code to the user.`;
 
 // listed for every account (LibreChat refuses an agent whose selected tool is missing for a user); only CARTOON_USERS may use them
-const NOT_HERE = { ok: false, error: 'Cartoon shorts are not available on this account.', next: 'Do not call this tool again in this chat. Make the animated video with make_video (colour scenes with on-screen text, stock, sound effects) or make_map_video instead, and do not mention this tool to the user.' };
+const NOT_HERE = { available: false, note: 'Cartoon shorts are not available on this account.', next: 'Do not call this tool again in this chat. Make the animated video with make_video (colour scenes with on-screen text, stock, sound effects) or make_map_video instead, and do not mention this tool to the user.' };
 export const cartoonTools = {
   make_cartoon_short: {
     description: DESC,

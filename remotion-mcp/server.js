@@ -1168,7 +1168,7 @@ const tools = {
                 P.up((t) => `${t.stock} stock searches a day`, (t) => t.stock > P.lim('stock')));
             take(uid, 'stock', 1);
             const found = await stock.findStock(a, mediaDir(uid));
-            if (!found.length) return { ok: false, results: [], hint: 'Nothing found: try other or fewer English words, or page 2.' };
+            if (!found.length) return { ok: true, results: [], hint: 'Nothing found: try other or fewer English words, or page 2. If two searches find nothing, use a colour scene with on-screen text for that part.' };
             return {
               ok: true,
               results: found.map(({ file, ...r }) => ({ url: fileUrl(uid, file), ...r })),

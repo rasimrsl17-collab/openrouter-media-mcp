@@ -1039,6 +1039,8 @@ def info(q):
                                                      "bbox": [round(float(v), 1) for v in bx]} for k, bx in sorted(names.items())][:30]})
         res["matches"] = found[:60]
     r = q.get("region_of")
+    if not q.get("query") and not r:
+        res["hint"] = "Give `query` (part of a state's name) to list states, or `region_of` (match + year) with lookup_year. Without them this only lists the data years."
     if r:
         ry = int(r["year"])
         ly = int(q.get("lookup_year", ry))
@@ -1048,7 +1050,10 @@ def info(q):
         match = {norm(x) for x in r.get("match") or []}
         polys = [p for f in features(ry) if any(n in match for n in names_of(f)) for p in polygons(f["geometry"])]
         if not polys:
-            raise UserError(f"region_of: nothing matches {sorted(match)} in {ry}")
+            have = [y for y in years if any(n in match for f in features(y) for n in names_of(f))]
+            hint = (f" These names have border data in: {', '.join(str(y) for y in have[:40])}. Use one of these years as region_of.year."
+                    if have else " These names are not in the data in any year: use map_lookup with `query` to get the exact names.")
+            raise UserError(f"region_of: nothing matches {sorted(match)} in {ry}." + hint)
         lo0 = min(p[0][:, 0].min() for p in polys)
         lo1 = max(p[0][:, 0].max() for p in polys)
         la0 = min(p[0][:, 1].min() for p in polys)
