@@ -93,4 +93,14 @@ assert.equal(p.longest_video_seconds, 300);
 r = await P('generate_image', { prompt: 'a plum' });
 assert.equal(r.ok, true, r.raw);
 ok('Starter pack unchanged: 300 s, AI pictures work');
+// cartoon tools: listed for every account (one agent for everyone), usable only by CARTOON_USERS
+const lc = new Client({ name: 'list', version: '1' });
+await lc.connect(new StreamableHTTPClientTransport(new URL('http://127.0.0.1:3763/mcp'), { requestInit: { headers: { 'x-api-key': 'testsecret', 'x-user-id': 'mini-1' } } }));
+const names = (await lc.listTools()).tools.map((t) => t.name);
+assert.ok(names.includes('make_cartoon_short') && names.includes('cartoon_status'), names.join(','));
+r = await M('make_cartoon_short', { title: 'x', lines: [] });
+assert.match(r.raw, /not available on this account|lines/, r.raw);
+r = await M('cartoon_status');
+assert.match(r.raw, /not available on this account/, r.raw);
+ok('cartoon tools listed for a Mini account but refused (not a cartoon user)');
 process.exit(0);

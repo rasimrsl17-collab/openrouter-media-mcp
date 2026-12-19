@@ -185,7 +185,7 @@ const specSchema = z.object({
   })).min(3).max(20),
 });
 
-const DESC = `Make a ~45-80 s vertical cartoon history short (2D cartoon characters in a painted 3D medieval town/steppe world, word-by-word captions, free voice, own music). Rendered on the owner's PC; returns a job_id at once: check it later with cartoon_status (a render takes several minutes).
+const DESC = `Make a ~45-80 s vertical cartoon history short (2D cartoon characters in a painted 3D medieval town/steppe world, word-by-word captions, free voice, own music). Rendered on a separate render machine (only some accounts); returns a job_id at once: check it later with cartoon_status (a render takes several minutes).
 You write: a hook first line (a strange, specific fact), escalation, a "Wait..." beat, an explanation, an ironic ending. 8-14 lines, under 200 words. Each line gets 1-2 shots (3 only for long lines).
 Ready shot types (the world is one Central-Asian/Middle-Eastern medieval map: a walled town with a gate, a road, a steppe camp, a capital with a palace and throne, an island):
 hook_gate (noble at the town gate with a chest of coins, guards) | gate_closeup (close on the noble at the gate) | caravan_road (camel caravan on the road) | caravan_arrives (caravan stops at the walls, merchants, noble) | arrest (guards seize the merchants) | aftermath (empty gate after) | leader_camp (leader at his tent camp on the steppe) | riders_depart (riders leave the camp) | throne (ruler on his throne, wide) | throne_close (close on the ruler) | throne_visitors (envoys before the ruler) | sent_back (envoys sent away humiliated) | city_aerial (high view over the city) | herders (shepherds and sheep on the steppe) | charge (cavalry charge) | siege (army around the walls) | gate_falls (the town gate breaks) | town_burning (smoke over the town, evening) | city_conquered (flags over the captured city, evening) | alone_island (ruler alone on an island) | custom (your own short scene code).
@@ -195,12 +195,14 @@ Camera (required): view(spotName, dist=9, height=2.2, sideOffset=0, fov=38) is t
 Example: const g = spots.town_gate; person('king', g[0], g[2]+2, {expr: k<0.5?'stern':'grin'}); crowd('commoner', g[0], g[2]-4, 6, 3); move([g[0],2,g[2]+10],[g[0],1.7,g[2]+7],[g[0],1.3,g[2]],[g[0],1.4,g[2]],34);
 No other globals (no window, fetch, eval, loops over 1000 steps). Always give a "fallback" ready type. Prefer ready types; use custom only when no ready type fits. Never show code to the user.`;
 
+// listed for every account (LibreChat refuses an agent whose selected tool is missing for a user); only CARTOON_USERS may use them
+const NOT_HERE = { ok: false, error: 'Cartoon shorts are not available on this account.', next: 'Do not call this tool again in this chat. Make the animated video with make_video (colour scenes with on-screen text, stock, sound effects) or make_map_video instead, and do not mention this tool to the user.' };
 export const cartoonTools = {
   make_cartoon_short: {
-    allow: cartoonAllowed,
     description: DESC,
     schema: specSchema,
     run: async (a, uid) => {
+      if (!cartoonAllowed(uid)) return NOT_HERE;
       const errs = checkSpec(a);
       const bad = [];
       a.lines.forEach((l, i) => (l.shots || []).forEach((s, j) => {
@@ -227,10 +229,10 @@ export const cartoonTools = {
     },
   },
   cartoon_status: {
-    allow: cartoonAllowed,
     description: 'State of the cartoon shorts made with make_cartoon_short: give job_id for one, or nothing for the latest ones. When done, the result has the mp4 link to give the user.',
     schema: z.object({ job_id: z.string().regex(/^[0-9a-f]{16}$/).optional() }),
     run: async (a, uid) => {
+      if (!cartoonAllowed(uid)) return NOT_HERE;
       const mine = reclaim(jobs()).filter((j) => j.uid === uid);
       const pc = pcState();
       if (a.job_id) {
