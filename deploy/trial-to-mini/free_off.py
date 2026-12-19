@@ -150,15 +150,19 @@ for lang, vals in TR.items():
     assert len(vals) == len(newE), lang
     for k, v in zip(newE, vals):
         pairs[k] = v
-    # the help segment that starts with OLD8 goes on after it: keep the rest, swap the first sentence
-    olds = [k for k in pairs if k.startswith(OLD8)]
-    for k in olds:
-        tv = pairs[k]
-        m = re.match(r'(.+?[.。])\s*(.*)$', tv, re.S)
-        rest = m.group(2) if m else ''
-        nk = NEW8 + k[len(OLD8):]
-        pairs[nk] = vals[7] + ((' ' if lang not in ('ja',) else '') + rest if rest else '')
-    print(lang, 'help segment keys:', len(olds))
+    # pairs whose key holds an old sentence inside a longer segment: swap that sentence in key and translation
+    for (o, n), v in zip(E[1:], vals):
+        for k in [k for k in list(pairs) if o in k and k != o]:
+            es = [x for x in re.split(r'(?<=[.;?!])\s+', k) if x]
+            ts = [x for x in re.split(r'(?<=[.;?!。？！；])\s*', pairs[k]) if x]
+            idx = [i for i, x in enumerate(es) if o.startswith(x) or x.startswith(o) or o in x]
+            if len(es) != len(ts) or len(idx) != 1:
+                print(lang, 'CANNOT map', repr(k[:50]), len(es), len(ts)); continue
+            i = idx[0]
+            ts[i] = v
+            sep = '' if lang == 'ja' else ' '
+            pairs[k.replace(o, n)] = sep.join(ts)
+            print(lang, 'mapped', repr(k[:40]))
 T['languages_data.py'] = 'DATA = ' + repr(ld.DATA) + '\n'
 print('problems:', bad)
 if not APPLY:
