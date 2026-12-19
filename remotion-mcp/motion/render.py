@@ -237,6 +237,15 @@ ICONS = ['radiator', 'floor_heat', 'house', 'thermometer', 'flame', 'snowflake',
          'clock', 'check', 'cross', 'heart', 'star', 'phone', 'laptop', 'car', 'tree', 'factory', 'lightbulb', 'gear', 'wind', 'cloud',
          'plug', 'battery', 'chart', 'arrow', 'question', 'exclamation', 'window', 'globe']
 
+ICON_COLORS = {
+    'sun': '#facc15', 'cloud': '#e2e8f0', 'drop': '#3b82f6', 'snowflake': '#67e8f9', 'tree': '#22c55e', 'wind': '#94a3b8',
+    'coin': '#eab308', 'money': '#22c55e', 'check': '#22c55e', 'cross': '#ef4444', 'heart': '#ef4444', 'star': '#facc15',
+    'bolt': '#facc15', 'lightbulb': '#fde047', 'thermometer': '#ef4444', 'flame': '#f97316', 'radiator': '#f97316',
+    'floor_heat': '#ef4444', 'house': '#60a5fa', 'person': '#a78bfa', 'phone': '#64748b', 'laptop': '#64748b', 'car': '#ef4444',
+    'factory': '#94a3b8', 'gear': '#94a3b8', 'plug': '#64748b', 'battery': '#22c55e', 'chart': '#38bdf8', 'arrow': '#f97316',
+    'globe': '#38bdf8', 'window': '#93c5fd', 'clock': '#f8fafc', 'question': '#facc15', 'exclamation': '#f97316',
+}
+
 _FONTS = {}
 
 
@@ -343,6 +352,27 @@ def _est_h(it, W, H):
     if t in ('fill', 'heat', 'shape'):
         return float(it.get('h', it.get('size', 0.3 if t != 'fill' else 0.5))) * s / H
     return 0.1
+
+
+def _lum(c):
+    r, g, b = (v / 255 for v in c)
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b
+
+
+def auto_colors(scene, spec):
+    """Text without a colour is dark on a light background and white on a dark one (readable either way)."""
+    c1 = rgb(scene.get('background') or spec.get('background') or '#0f172a')
+    b2 = scene.get('background2') or spec.get('background2')
+    lum = (_lum(c1) + _lum(rgb(b2))) / 2 if b2 else _lum(c1)
+    if lum < 0.55:
+        return
+    for it in scene.get('items') or []:
+        if it['type'] in ('text', 'counter') and not it.get('color') and not it.get('box'):
+            it['color'] = '#0f172a'
+        if it['type'] == 'bar' and not it.get('label_color'):
+            it['label_color'] = '#0f172a'
+        if it['type'] == 'arrow' and not it.get('color'):
+            it['color'] = '#0f172a'
 
 
 def auto_layout(scene, W, H):
@@ -553,7 +583,7 @@ def draw_text(fr, it, st):
     for i, ln in enumerate(lines):
         y = pad + i * lh
         x = pad + (tw - font.getlength(ln)) / 2
-        if not it.get('box'):
+        if not it.get('box') and _lum(col) > 0.5:
             d.text((x + size * 0.04, y + size * 0.05), ln, font=font, fill=(0, 0, 0, 110))
         d.text((x, y), ln, font=font, fill=col)
     return layer
@@ -595,7 +625,7 @@ def draw_icon(fr, it, st):
     size = float(it.get('size', 0.22)) * fr.s
     layer = layer_for(fr, size)
     d = ImageDraw.Draw(layer)
-    col = rgb(it.get('color'), '#f97316')
+    col = rgb(it.get('color'), ICON_COLORS.get(it['name'], '#f97316'))
     if it.get('badge'):
         d.ellipse([0, 0, size - 1, size - 1], fill=rgb(it['badge']) + (255,))
         m = size * 0.2
@@ -690,7 +720,7 @@ def draw_bar(fr, it, st):
         d.rounded_rectangle([lw, 0, lw + max(h, w * v), h], radius=h / 2, fill=rgb(it.get('color'), '#22c55e'))
     if it.get('show_value', True):
         num_txt = f"{float(it.get('value', 50)) * st['prog']:.0f}{it.get('suffix', '')}"
-        d.text((lw + w + h * 0.3, h * 0.6), num_txt, font=font, fill=(255, 255, 255), anchor='lm')
+        d.text((lw + w + h * 0.3, h * 0.6), num_txt, font=font, fill=rgb(it.get('label_color'), '#ffffff'), anchor='lm')
     return layer
 
 
@@ -808,6 +838,7 @@ def render(spec, out, w, h, workers=2):
     scenes = spec['scenes']
     for sc in scenes:
         auto_layout(sc, w, h)
+        auto_colors(sc, spec)
     starts, acc = [], 0.0
     for s in scenes:
         starts.append(acc)
