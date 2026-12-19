@@ -16,8 +16,8 @@ def rep(f, pat, new, n=1):
     T[f] = re.sub(pat, lambda m: new, T[f])
 
 rep('landing.py', re.escape('<b>Free plan:</b> Gemma 3 4B only.'), '<b>Studio Mini ($1):</b> the Studio video agent only.')
-ws = lambda s: r'\s+'.join(re.escape(w) for w in s.split())
-rep('azerbaijani.py', ws('Pulsuz plana nə daxildir?'), 'Pulsuz plan var?')
+ws = lambda s: r'(?:\s|\\n)+'.join(re.escape(w) for w in s.split())
+rep('azerbaijani.py', ws('Pulsuz plana nə daxildir?'), 'Pulsuz plan var?', n=2)
 rep('azerbaijani.py', ws('Birdəfəlik təxminən 20 000 token və yalnız Gemma 3 4B modeli. Veb axtarış və MCP qoşulmaları pulsuz plana daxil deyil.'),
     'Xeyr. Hesab açmaq kredit vermir. $1-lıq Studio Mini paketi ilə Studio video agentini sınaya bilərsiniz, $10, $30 və $100 paketləri isə bütün modelləri, veb axtarışı və MCP bağlantılarını açır.')
 rep('azerbaijani.py', ws('Pulsuz planda digər modellər qəbul edilmir.'),
