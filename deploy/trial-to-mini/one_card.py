@@ -15,11 +15,12 @@ def rep(old, new, regex=False, n=1):
     t = re.sub(old, new, t, flags=re.S) if regex else t.replace(old, new)
 
 rep(",'Up to 2,000,000 input and 2,000,000 output tokens'", '')
-rep("tokens:'≈ 2,000,000',models:'Only the Studio video agent'", "tokens:'—',models:'Only the Studio video agent'")
+# the tokens field stays a number (the page script reads it); the checkout dialog hides it for the $1 pack
+rep("try{const _pm=PLANS.find(x=>x.key===key);", "try{const _tk=document.getElementById('m-tokens');if(_tk)_tk.parentElement.style.display=key==='1'?'none':'';const _pm=PLANS.find(x=>x.key===key);")
 rep('<td class="p-3">$1</td><td class="p-3">about 2,000,000</td>', '<td class="p-3">$1</td><td class="p-3">—</td>')
 rep('videos up to 1 minute, up to 2,000,000 input and 2,000,000 output tokens. Non-refundable.', 'videos up to 1 minute. Non-refundable.')
 rep(r'  <section id="mini".*?</section>\n', '', regex=True)
-print('left: 2,000,000 ->', t.count('2,000,000'), '| id="mini" ->', t.count('id="mini"'))
+print('left: 2,000,000 ->', t.count('2,000,000'), '(1 expected: data field)', '| id="mini" ->', t.count('id="mini"'))
 if bad:
     sys.exit('NOT WRITTEN')
 if '--apply' in sys.argv:
