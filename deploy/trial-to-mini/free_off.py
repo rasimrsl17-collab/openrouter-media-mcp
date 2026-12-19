@@ -156,6 +156,10 @@ for lang, vals in TR.items():
             es = [x for x in re.split(r'(?<=[.;?!])\s+', k) if x]
             ts = [x for x in re.split(r'(?<=[.;?!。？！；])\s*', pairs[k]) if x]
             idx = [i for i, x in enumerate(es) if o.startswith(x) or x.startswith(o) or o in x]
+            if (len(es) != len(ts) or len(idx) != 1) and k.startswith(o):
+                m = re.match(r'(.+?[.。])\s*(.*)$', pairs[k], re.S)  # first sentence swapped, the rest kept
+                pairs[k.replace(o, n)] = v + ('' if lang == 'ja' else ' ') + (m.group(2) if m else '')
+                print(lang, 'mapped first sentence', repr(k[:40])); continue
             if len(es) != len(ts) or len(idx) != 1:
                 print(lang, 'CANNOT map', repr(k[:50]), len(es), len(ts)); continue
             i = idx[0]
