@@ -191,6 +191,11 @@ const postText = (t) => (t.post_days_week >= 7 ? `${t.posts_per_day} posts a day
 
 /** The user's pack and its limits (tiers off: the env limits, no pack). */
 async function planOf(uid) {
+  // $1 Studio Mini pack: a model-list account too, so it is checked before the trial
+  if ((await isRestricted(uid)) && (await tiers.tierOf(uid)) === 'mini') {
+    const T = tiers.TIERS.mini;
+    return { tier: 'mini', T, lim: (k) => T[k] ?? LIMITS[k] ?? Infinity, up: (what, test) => tiers.upsell('mini', what, test) };
+  }
   if (trial.KINDS.length && (await isRestricted(uid))) {
     // free trial account: one short video, no uploads, no posting (trial.js)
     const T = trial.LIMITS;
@@ -513,6 +518,7 @@ const tools = {
         ...(P.T?.posts_per_day ? { posts: postText(P.T), post_days_this_week: week } : {}),
         scheduled_posts: P.T ? P.T.schedule : true,
         priority_queue: Boolean(P.T?.priority),
+        ...(P.tier === 'mini' ? { ai_media: false, note: 'Studio Mini: no AI pictures, video, music or voice; use code animation, stock and sound effects.' } : {}),
         ...(P.trial
           ? { free_trial: { videos_left: trial.videosLeft(uid), longest_video_seconds: trial.SECONDS, ai_media: trial.KINDS, ai_video: false, ai_music: trial.KINDS.includes('music') } }
           : {}),

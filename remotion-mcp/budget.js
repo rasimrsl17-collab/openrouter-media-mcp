@@ -11,6 +11,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import * as trial from './trial.js';
+import * as tiers from './tiers.js';
 
 const env = (k, d) => (process.env[k] ?? '').trim() || d;
 const URL_ = env('LITELLM_URL', '').replace(/\/+$/, '');
@@ -71,6 +72,11 @@ async function customer(uid) {
   };
 }
 
+const MINI_NO_AI =
+  'AI pictures, AI video, AI music and AI voice are not part of the Studio Mini pack. Make the video without them: ' +
+  'code animation (make_map_video, colour scenes with text), free stock videos and photos (find_stock) and sound effects. ' +
+  `Only if the user asked for AI media, tell them in one short line that it needs a bigger credit pack${TOPUP ? ` (${TOPUP})` : ''} (no prices).`;
+
 /** Remaining USD for media, or throws CreditError with a message for the user. */
 export async function available(uid, { kind } = {}) {
   if (!enabled) return Infinity;
@@ -85,6 +91,8 @@ export async function available(uid, { kind } = {}) {
   if (c.freePlan) {
     // free trial (trial.js): only the trial kinds, never AI video, nothing after the trial video
     if (kind === 'status') return r6((c.maxBudget ?? c.spend) - c.spend - (led.pending[uid] || 0) - (holds.get(uid) || 0));
+    // $1 Studio Mini pack (2026-12-19): no paid AI media of any kind
+    if ((await tiers.tierOf(uid).catch(() => null)) === 'mini') throw new CreditError(MINI_NO_AI, { topup: false });
     if (kind === 'video') {
       throw new CreditError('AI video is not part of the free trial; it needs a credit pack. In one short line tell the user this and give the link (no prices). Make the video from pictures instead.');
     }

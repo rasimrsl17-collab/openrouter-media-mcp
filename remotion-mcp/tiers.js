@@ -6,13 +6,15 @@ const URL_ = env('BILLING_TIER_URL', '');
 const KEY = env('BILLING_TIER_KEY', '');
 const TOPUP = env('TOPUP_URL', '');
 
-export const NAMES = { trial: 'Free trial', starter: 'Starter ($10)', pro: 'Pro ($30)', business: 'Business ($100)' };
-const ORDER = ['starter', 'pro', 'business'];
+export const NAMES = { trial: 'Free trial', mini: 'Studio Mini ($1)', starter: 'Starter ($10)', pro: 'Pro ($30)', business: 'Business ($100)' };
+const ORDER = ['mini', 'starter', 'pro', 'business'];
 
 // per day: edit (videos + clips), stock (searches), sfx (effects added), source (minutes of long video loaded)
 // posts: posts_per_day on at most post_days_week days of a week (Mon-Sun), counted on the day the post goes out
 // per video: video_seconds (longest edited video), source_minutes (longest long video for clips)
 export const TIERS = {
+  // $1 pack (2026-12-19): Studio agent only, no AI media at all (budget.js refuses every paid kind), 1-minute videos
+  mini: { edit: 10, posts_per_day: 0, post_days_week: 0, stock: 20, sfx: 20, source: 0, video_seconds: 60, source_minutes: 0, hd: false, schedule: false, priority: false, ai_media: false },
   starter: { edit: 10, posts_per_day: 0, post_days_week: 0, stock: 20, sfx: 20, source: 60, video_seconds: 300, source_minutes: 30, hd: false, schedule: false, priority: false },
   pro: { edit: 30, posts_per_day: 1, post_days_week: 3, stock: 90, sfx: 90, source: 180, video_seconds: 900, source_minutes: 60, hd: true, schedule: true, priority: false },
   business: { edit: 60, posts_per_day: 3, post_days_week: 7, stock: 300, sfx: 300, source: 360, video_seconds: 1800, source_minutes: 90, hd: true, schedule: true, priority: true },
@@ -23,7 +25,7 @@ export const enabled = () => Boolean(URL_ && KEY);
 const cache = new Map(); // uid -> { tier, at }
 const FRESH_MS = 5 * 60 * 1000;
 
-/** The user's pack: starter | pro | business (no pack = starter). Cached 5 min; billing down = last known or starter. */
+/** The user's pack: mini | starter | pro | business (no pack = starter). Cached 5 min; billing down = last known or starter. */
 export async function tierOf(uid) {
   if (!enabled()) return null;
   const c = cache.get(uid);
