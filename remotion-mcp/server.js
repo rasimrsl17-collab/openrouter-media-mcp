@@ -744,7 +744,8 @@ const tools = {
       'animated text, shapes, ' + motion.ICONS.length + ' built-in icons, rising heat/steam particles, rooms or tanks that fill with colour, ' +
       'progress bars, counting numbers, drawn arrows, icon rows. USE THIS FIRST when the user asks for an animation, animated explainer, ' +
       'infographic or "animasiya" (how something works, A vs B, steps, numbers). Use stock footage only when they want real footage. ' +
-      'Coordinates: x, y = 0..1 of the frame (item centre). Sizes size/w/h = 0..1 of the frame\'s SHORT side (in 9:16, y spans ~1.78 short sides, ' +
+      'Simplest: leave x and y out: items are then laid out top to bottom in the order you give (2-3 icons in a row sit side by side, heat rises from the icon before it) and appear one after another. ' +
+      'Or place them yourself: x, y = 0..1 of the frame (item centre). Sizes size/w/h = 0..1 of the frame\'s SHORT side (in 9:16, y spans ~1.78 short sides, ' +
       'so a tall box can use h up to ~1.6). Times from/to/at are seconds from the start of the scene. ' +
       'Silent MP4: put it as a scene in make_video to add voice-over, music or sound effects. Returns job_id: call job_status until done. ' +
       'Takes about 1 s of work per 1 s of 720p video.',
@@ -758,7 +759,7 @@ const tools = {
         transition: z.enum(['fade', 'cut']).default('fade'),
         items: z.array(z.object({
           type: z.enum(['text', 'shape', 'icon', 'heat', 'fill', 'bar', 'counter', 'arrow', 'emoji_row']),
-          x: z.number().min(-0.5).max(1.5).default(0.5), y: z.number().min(-0.5).max(1.5).default(0.5),
+          x: z.number().min(-0.5).max(1.5).optional(), y: z.number().min(-0.5).max(1.5).optional(),
           from: z.number().min(0).optional().describe('appears at (s), default 0'), to: z.number().min(0).optional().describe('disappears at (s), default scene end'),
           enter: z.enum(['none', 'fade', 'pop', 'slide_left', 'slide_right', 'slide_up', 'slide_down', 'draw', 'grow', 'typewriter']).default('fade')
             .describe('draw/grow: shapes, bars, fills, arrows, rows and icons build up; typewriter: text'),

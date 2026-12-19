@@ -296,7 +296,8 @@ def check(spec):
             if it.get('loop') not in LOOPS:
                 raise UserError(f'{where}: loop must be one of pulse, float, spin, shake, wave, blink')
             for k in ('x', 'y'):
-                num(it.get(k), f'{where} {k}', -0.5, 1.5, 0.5)
+                if it.get(k) is not None:
+                    num(it.get(k), f'{where} {k}', -0.5, 1.5)
             if t == 'text' and not str(it.get('text') or '').strip():
                 raise UserError(f'{where}: text is empty')
             if t == 'icon' and it.get('name') not in ICONS:
@@ -317,6 +318,89 @@ def check(spec):
         raise UserError(f'the animation would be {total:.0f} s; the longest is {MAX_SECONDS} s')
     return total
 
+
+
+# ------------------------------------------------------------------ automatic layout
+# Items without x/y are placed by the renderer: top to bottom in the order given, icons next to each other share a row,
+# heat sits on the icon before it, and if no item of the scene has `from`, they appear one after another.
+
+def _est_h(it, W, H):
+    """Rough height of an item as a fraction of the frame height."""
+    s = min(W, H)
+    t = it['type']
+    if t == 'text' or t == 'counter':
+        size = float(it.get('size', 0.07))
+        chars = len(str(it.get('text') or 'x' * 8))
+        per_line = max(4, int(float(it.get('max_width', 0.86)) * W / (size * s * 0.62)))
+        lines = max(1, math.ceil(chars / per_line))
+        return size * s * 1.3 * lines / H + (size * s * 0.9 / H if it.get('box') else 0)
+    if t == 'icon':
+        return float(it.get('size', 0.22)) * s / H
+    if t == 'emoji_row':
+        return float(it.get('size', 0.1)) * s / H
+    if t == 'bar':
+        return float(it.get('h', 0.07)) * s * 1.2 / H
+    if t in ('fill', 'heat', 'shape'):
+        return float(it.get('h', it.get('size', 0.3 if t != 'fill' else 0.5))) * s / H
+    return 0.1
+
+
+def auto_layout(scene, W, H):
+    items = scene.get('items') or []
+    free = [it for it in items if it.get('x') is None and it.get('y') is None and it['type'] != 'arrow']
+    if not free:
+        return
+    rows = []  # each row: list of items side by side
+    prev_icon_row = None
+    for it in free:
+        if it['type'] == 'heat' and prev_icon_row is not None:
+            it['_on'] = prev_icon_row[-1]
+            continue
+        if it['type'] == 'icon' and rows and all(r['type'] == 'icon' for r in rows[-1]) and len(rows[-1]) < 3 and rows[-1] is prev_icon_row:
+            rows[-1].append(it)
+        else:
+            rows.append([it])
+        prev_icon_row = rows[-1] if it['type'] == 'icon' else None
+    hs = [max(_est_h(it, W, H) for it in r) for r in rows]
+    top, bottom = 0.1, 0.9
+    gap = max(0.02, min(0.08, (bottom - top - sum(hs)) / max(1, len(rows) + 1)))
+    total = sum(hs) + gap * (len(rows) - 1)
+    if total > bottom - top:  # too much: shrink everything to fit
+        k = (bottom - top) / total
+        for r in rows:
+            for it in r:
+                for f in ('size', 'h', 'w'):
+                    if it.get(f) is not None:
+                        it[f] = float(it[f]) * k
+                if it.get('size') is None and it['type'] in ('text', 'counter', 'icon', 'emoji_row'):
+                    it['size'] = {'text': 0.07, 'counter': 0.07, 'icon': 0.22, 'emoji_row': 0.1}[it['type']] * k
+        hs = [h * k for h in hs]
+        gap *= k
+        total = sum(hs) + gap * (len(rows) - 1)
+    y = 0.5 - total / 2
+    for r, h in zip(rows, hs):
+        n = len(r)
+        for i, it in enumerate(r):
+            it['x'] = (i + 1) / (n + 1) if n > 1 else 0.5
+            it['y'] = y + h / 2
+        y += h + gap
+    for it in free:
+        on = it.pop('_on', None)
+        if on is not None:
+            s = min(W, H)
+            isz = float(on.get('size', 0.22))
+            it.setdefault('w', isz * 0.9)
+            it.setdefault('h', isz * 1.0)
+            it['x'] = on['x']
+            it['y'] = on['y'] - isz * s / H * 0.3
+    # one after another when the scene gives no timing
+    if not any(it.get('from') is not None for it in items):
+        dur = float(scene['seconds'])
+        step = min(0.7, dur * 0.5 / max(1, len(items)))
+        for i, it in enumerate(items):
+            it['from'] = round(i * step, 2)
+            if it['type'] == 'icon' and 'enter' not in it:
+                it['enter'] = 'pop'
 
 # ------------------------------------------------------------------ drawing
 
@@ -595,6 +679,7 @@ def draw_bar(fr, it, st):
     label = str(it.get('label') or '')
     font = _font(True, h * 0.55)
     lw = font.getlength(label) + h * 0.4 if label else 0
+    w = min(w, fr.w * 0.92 - lw - h * 3)
     layer = Image.new('RGBA', (int(lw + w + h * 3), int(h * 1.2)), (0, 0, 0, 0))
     d = ImageDraw.Draw(layer)
     if label:
@@ -721,6 +806,8 @@ def render(spec, out, w, h, workers=2):
     total = check(spec)
     fr = Frame(w, h)
     scenes = spec['scenes']
+    for sc in scenes:
+        auto_layout(sc, w, h)
     starts, acc = [], 0.0
     for s in scenes:
         starts.append(acc)
