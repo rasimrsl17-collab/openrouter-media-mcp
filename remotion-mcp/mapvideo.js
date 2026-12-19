@@ -18,11 +18,11 @@ export const MAP_DATA_DIR = process.env.MAP_DATA_DIR || '/opt/mapdata';
  * The renderer starts its own worker processes and FFmpeg, so it runs in its own process group and a stop
  * (signal) or timeout kills the whole group.
  */
-export function runRenderer(args, { signal, onProgress, timeoutMs = 0 } = {}) {
+export function runRenderer(args, { signal, onProgress, timeoutMs = 0, script = RENDER, what = 'map' } = {}) {
   return new Promise((resolve, reject) => {
     if (signal?.aborted) return reject(new EditError('cancelled'));
-    const child = spawn(PYTHON, [RENDER, ...args], {
-      env: { ...process.env, MAP_DATA_DIR, MAP_WORKERS: String(WORKERS), PYTHONDONTWRITEBYTECODE: '1' },
+    const child = spawn(PYTHON, [script, ...args], {
+      env: { ...process.env, MAP_DATA_DIR, MAP_WORKERS: String(WORKERS), MOTION_WORKERS: String(WORKERS), PYTHONDONTWRITEBYTECODE: '1' },
       stdio: ['ignore', 'pipe', 'pipe'],
       detached: true,
     });
@@ -38,7 +38,7 @@ export function runRenderer(args, { signal, onProgress, timeoutMs = 0 } = {}) {
     };
     const onAbort = () => kill('cancelled');
     signal?.addEventListener('abort', onAbort, { once: true });
-    const timer = timeoutMs ? setTimeout(() => kill('the map took too long to make'), timeoutMs) : null;
+    const timer = timeoutMs ? setTimeout(() => kill(`the ${what} took too long to make`), timeoutMs) : null;
     child.stdout.on('data', (d) => {
       out += d;
       let i;
@@ -59,7 +59,7 @@ export function runRenderer(args, { signal, onProgress, timeoutMs = 0 } = {}) {
     child.on('error', (e) => {
       if (timer) clearTimeout(timer);
       signal?.removeEventListener('abort', onAbort);
-      reject(new Error(`map renderer could not start: ${e.message}`));
+      reject(new Error(`${what} renderer could not start: ${e.message}`));
     });
     child.on('close', (code) => {
       if (timer) clearTimeout(timer);
@@ -68,7 +68,7 @@ export function runRenderer(args, { signal, onProgress, timeoutMs = 0 } = {}) {
       if (code === 0 && result) return resolve(result);
       const last = err.trim().split('\n').pop() || '';
       if (code === 2 && last.startsWith('ERROR: ')) return reject(new EditError(last.slice(7)));
-      reject(new Error(`map renderer failed (exit ${code}): ${err.trim().split('\n').slice(-5).join(' | ')}`));
+      reject(new Error(`${what} renderer failed (exit ${code}): ${err.trim().split('\n').slice(-5).join(' | ')}`));
     });
   });
 }

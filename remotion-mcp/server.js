@@ -24,6 +24,7 @@ import { WebError, importMedia, readWebsite } from './web.js';
 import * as stock from './stock.js';
 import * as clips from './clips.js';
 import * as mapvideo from './mapvideo.js';
+import * as motion from './motion.js';
 import { cartoonTools, mountCartoon } from './cartoon.js';
 
 const HERE = path.dirname(new URL(import.meta.url).pathname);
@@ -384,6 +385,10 @@ function view(job) {
       v.next = job.result?.ok
         ? 'Done. Answer the user with result.url (silent MP4: add music or a voice-over with make_video, using it as a scene). Pass on result.note if there is one.'
         : 'Fix the problem named in the error (map_lookup finds names and years) and call make_map_video again.';
+    if (job.spec.mode === 'animation')
+      v.next = job.result?.ok
+        ? 'Done. Answer the user with result.url (silent MP4: add a voice-over, music or sound effects with make_video, using it as a scene).'
+        : 'Fix the problem named in the error and call make_animation again.';
     if (job.spec.mode === 'clips') v.next = job.result?.ok ? 'Done. Answer the user with the clip links (result.clips).' : 'Fix the problem named in the error and call cut_clips again.';
   }
   return v;
@@ -733,6 +738,99 @@ const tools = {
     },
   },
 
+  make_animation: {
+    description:
+      'Code animation (no AI cost, no stock media): a flat motion-graphics / explainer video drawn by code from scenes you describe: ' +
+      'animated text, shapes, ' + motion.ICONS.length + ' built-in icons, rising heat/steam particles, rooms or tanks that fill with colour, ' +
+      'progress bars, counting numbers, drawn arrows, icon rows. USE THIS FIRST when the user asks for an animation, animated explainer, ' +
+      'infographic or "animasiya" (how something works, A vs B, steps, numbers). Use stock footage only when they want real footage. ' +
+      'Coordinates: x, y = 0..1 of the frame (item centre). Sizes size/w/h = 0..1 of the frame\'s SHORT side (in 9:16, y spans ~1.78 short sides, ' +
+      'so a tall box can use h up to ~1.6). Times from/to/at are seconds from the start of the scene. ' +
+      'Silent MP4: put it as a scene in make_video to add voice-over, music or sound effects. Returns job_id: call job_status until done. ' +
+      'Takes about 1 s of work per 1 s of 720p video.',
+    schema: z.object({
+      background: z.string().max(20).optional().describe('default background colour (#rrggbb or a name like navy, dark, cream)'),
+      background2: z.string().max(20).optional().describe('second colour: vertical gradient'),
+      scenes: z.array(z.object({
+        seconds: z.number().min(0.5).max(120),
+        background: z.string().max(20).optional(),
+        background2: z.string().max(20).optional(),
+        transition: z.enum(['fade', 'cut']).default('fade'),
+        items: z.array(z.object({
+          type: z.enum(['text', 'shape', 'icon', 'heat', 'fill', 'bar', 'counter', 'arrow', 'emoji_row']),
+          x: z.number().min(-0.5).max(1.5).default(0.5), y: z.number().min(-0.5).max(1.5).default(0.5),
+          from: z.number().min(0).optional().describe('appears at (s), default 0'), to: z.number().min(0).optional().describe('disappears at (s), default scene end'),
+          enter: z.enum(['none', 'fade', 'pop', 'slide_left', 'slide_right', 'slide_up', 'slide_down', 'draw', 'grow', 'typewriter']).default('fade')
+            .describe('draw/grow: shapes, bars, fills, arrows, rows and icons build up; typewriter: text'),
+          exit: z.enum(['none', 'fade', 'pop', 'slide_left', 'slide_right', 'slide_up', 'slide_down', 'draw', 'grow']).default('none'),
+          enter_seconds: z.number().min(0).max(10).optional(), exit_seconds: z.number().min(0).max(10).optional(),
+          loop: z.enum(['pulse', 'float', 'spin', 'shake', 'wave', 'blink']).optional(),
+          move: z.array(z.object({ at: z.number().min(0), x: z.number().optional(), y: z.number().optional(), scale: z.number().optional(),
+            rotate: z.number().optional(), opacity: z.number().optional() })).max(12).optional().describe('keyframes, eased between'),
+          rotate: z.number().optional(),
+          text: z.string().max(200).optional().describe('text'),
+          size: z.number().min(0.01).max(1.5).optional().describe('text height / icon size / shape size'),
+          bold: z.boolean().optional(), box: z.string().max(20).optional().describe('text: background box colour'),
+          max_width: z.number().min(0.1).max(1).optional().describe('text: wrap width, 0..1 of frame width'),
+          color: z.string().max(20).optional(), color2: z.string().max(20).optional().describe('heat/fill: second colour of the gradient'),
+          name: z.enum(motion.ICONS).optional().describe('icon / emoji_row: which icon'),
+          badge: z.string().max(20).optional().describe('icon: circle colour behind it'),
+          shape: z.enum(['rect', 'rounded', 'circle', 'ring', 'triangle', 'line', 'diamond']).optional(),
+          w: z.number().min(0.01).max(2).optional(), h: z.number().min(0.01).max(2).optional(),
+          outline: z.boolean().optional(), stroke: z.string().max(20).optional(), stroke_width: z.number().max(0.1).optional(),
+          intensity: z.number().min(0).max(1).optional().describe('heat: amount of particles'), speed: z.number().min(0.05).max(2).optional(),
+          direction: z.enum(['up', 'down', 'out', 'right']).optional().describe('heat: up/down/out; fill: up/down/right'),
+          level: z.number().min(0).max(1).optional().describe('fill: final level'), alpha: z.number().min(0).max(1).optional(),
+          value: z.number().optional(), max: z.number().optional(), label: z.string().max(40).optional(), suffix: z.string().max(12).optional(),
+          prefix: z.string().max(12).optional(),
+          start: z.number().optional(), end: z.number().optional().describe('counter: counts start -> end'), decimals: z.number().int().min(0).max(3).optional(),
+          count_seconds: z.number().min(0.1).max(30).optional(),
+          x2: z.number().min(-0.5).max(1.5).optional(), y2: z.number().min(-0.5).max(1.5).optional().describe('arrow: end point (x,y is the start)'),
+          dashed: z.boolean().optional(),
+          count: z.number().int().min(1).max(12).optional(), filled: z.number().min(0).max(12).optional().describe('emoji_row: icons in colour, rest grey'),
+        })).max(40),
+      })).min(1).max(60),
+      format: z.enum(Object.keys(FORMATS)).default('9:16'),
+      quality: z.enum(['720p', '1080p']).default('720p').describe('720p is faster; 1080p only if the user asked for it'),
+      wait_seconds: z.number().int().min(0).max(WAIT_MAX).default(WAIT_MAX),
+    }),
+    run: async (a, uid, signal) => {
+      const P = await planOf(uid);
+      if (!take(uid, 'edit', 0, P.lim('edit')))
+        throw new UserError(`Daily limit of edited videos reached (${P.lim('edit')}).` + P.up((t) => `${t.edit} edited videos a day`, (t) => t.edit > P.lim('edit')));
+      let hdNote;
+      if (a.quality === '1080p' && P.T && !P.T.hd) {
+        a.quality = '720p';
+        hdNote = 'made in 720p: 1080p is not in this pack.' + P.up(() => '1080p', (t) => t.hd);
+      }
+      const seconds = motion.totalSeconds(a);
+      const maxSeconds = Math.min(MAX_SECONDS, P.T?.video_seconds ?? MAX_SECONDS);
+      if (seconds > maxSeconds)
+        throw new UserError(`The animation would be ${Math.round(seconds)} s; the longest is ${maxSeconds} s.` +
+          P.up((t) => `videos up to ${t.video_seconds / 60} min`, (t) => t.video_seconds >= seconds));
+      const { w, h } = frameSize(a.format, a.quality);
+      const { wait_seconds: _w, format: _f, quality: _q, ...spec } = a;
+      const out = path.join(mediaDir(uid), `anim-${Date.now()}-${crypto.randomBytes(3).toString('hex')}.mp4`);
+      const est = motion.estimateSeconds(seconds, w, h);
+      const tv = trialVideo(P, uid);
+      take(uid, 'edit', 1);
+      const job = startEdit(uid, 'animation', async (job) => {
+        const r = await motion.render(spec, {
+          out, w, h, work: path.join(DATA_DIR, 'tmp', `anim-${job.id}`), signal: job.abort.signal,
+          onProgress: (p) => (job.progress = p), timeoutMs: Math.max(600, est * 6) * 1000,
+        });
+        const notes = [hdNote, await trialDone(tv, uid)].filter(Boolean).join(' | ');
+        return { ok: true, url: fileUrl(uid, out), seconds: r.seconds, size: `${w}x${h}`, ...(notes ? { note: notes } : {}) };
+      }, est / RATE, Boolean(P.T?.priority));
+      job.ownEstimate = true;
+      job.onFail = () => {
+        take(uid, 'edit', -1);
+        tv?.fail();
+      };
+      return waitFor(job, a.wait_seconds, signal);
+    },
+  },
+
   load_video: {
     description:
       "Long video -> clips, step 1: load the user's OWN long video (up to " + SOURCE_MAX_MINUTES + ' min) from a link: Google Drive ' +
@@ -937,7 +1035,7 @@ const tools = {
   },
 
   job_status: {
-    description: 'State of a make_video / make_map_video / extend_audio / generate_video / load_video / cut_clips job; waits up to wait_seconds for it to finish.',
+    description: 'State of a make_video / make_map_video / make_animation / extend_audio / generate_video / load_video / cut_clips job; waits up to wait_seconds for it to finish.',
     schema: z.object({ job_id: z.string(), wait_seconds: z.number().int().min(0).max(WAIT_MAX).default(WAIT_MAX) }),
     run: async (a, uid, signal) => {
       const job = jobs.get(a.job_id.trim());
@@ -947,7 +1045,7 @@ const tools = {
   },
 
   cancel_job: {
-    description: 'Stop a make_video / make_map_video / extend_audio job. (An AI video cannot be stopped: it is already paid.)',
+    description: 'Stop a make_video / make_map_video / make_animation / extend_audio job. (An AI video cannot be stopped: it is already paid.)',
     schema: z.object({ job_id: z.string() }),
     run: async (a, uid) => {
       const job = jobs.get(a.job_id.trim());
